@@ -18,6 +18,7 @@ import { z } from "zod";
 import { OverleafClient } from "./client.js";
 import { Config } from "./config.js";
 import { readLocalFile, saveDownload } from "./files.js";
+import { version } from "./version.js";
 import { COMPILERS } from "./types.js";
 
 let client: OverleafClient | null = null;
@@ -69,7 +70,7 @@ const overwriteTrackedChanges = z
   );
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: "claudeleaf", version: "0.5.0" });
+  const server = new McpServer({ name: "claudeleaf", version });
 
   server.registerTool(
     "overleaf_list_projects",

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { loadCachedCookies, validateCookies } from "../src/auth.js";
 import { OverleafClient } from "../src/client.js";
 import { Config } from "../src/config.js";
+import { ProjectNotFoundError } from "../src/errors.js";
 import { sleep } from "../src/util.js";
 import { resolveTestProject } from "./liveProject.js";
 
@@ -44,6 +45,13 @@ describe.skipIf(!testProject)("integration", () => {
     client?.close();
   });
 
+  async function rootPath(): Promise<string> {
+    const rootId = (await client.projectInfo(project)).rootDocId;
+    const root = (await client.listDocuments(project)).find((d) => d.id === rootId);
+    if (!root) throw new Error("project has no resolvable root document");
+    return root.path;
+  }
+
   beforeEach(async () => {
     await client.setText(project, SCRATCH, BASELINE);
   });
@@ -58,7 +66,13 @@ describe.skipIf(!testProject)("integration", () => {
 
   it("resolves a project by name", async () => {
     const name = (await client.projectInfo(project)).name;
-    expect((await client.project(name)).id).toBe(project);
+    const sameName = (await client.listProjects()).filter((p) => p.name === name);
+    if (sameName.length === 1) {
+      expect((await client.project(name)).id).toBe(project);
+    } else {
+      // Names are not unique on Overleaf; resolving an ambiguous one must refuse, not guess.
+      await expect(client.project(name)).rejects.toBeInstanceOf(ProjectNotFoundError);
+    }
   });
 
   // -- read / navigate --
@@ -74,8 +88,8 @@ describe.skipIf(!testProject)("integration", () => {
     expect(docs.every((d) => d.type === "doc")).toBe(true);
   });
 
-  it("reads main.tex", async () => {
-    expect(await client.readDocument(project, "main.tex")).toContain("\\documentclass");
+  it("reads the root document", async () => {
+    expect(await client.readDocument(project, await rootPath())).toContain("\\documentclass");
   });
 
   // -- editing --
@@ -255,22 +269,23 @@ describe.skipIf(!testProject)("integration", () => {
     expect(r.pdfUrl).toContain("output.pdf");
   });
 
-  it("surfaces LaTeX errors with line numbers (break + restore main.tex)", async (ctx) => {
+  it("surfaces LaTeX errors with line numbers (break + restore the root document)", async (ctx) => {
+    const root = await rootPath(); // Overleaf compiles the configured root, not necessarily main.tex
     // Replacing and restoring the whole document would drop any pending suggestion in it (a
     // restore cannot recreate tracked changes), and the overwrite guard refuses it anyway.
-    if ((await client.listTrackedChanges(project, "main.tex")).length > 0) {
-      ctx.skip("main.tex has pending tracked changes");
+    if ((await client.listTrackedChanges(project, root)).length > 0) {
+      ctx.skip(`${root} has pending tracked changes`);
     }
-    const original = await client.readDocument(project, "main.tex");
+    const original = await client.readDocument(project, root);
     const broken = "\\documentclass{article}\n\\begin{document}\nok\n\\undefinedcommandhere\n\\end{document}\n";
     try {
-      await client.setText(project, "main.tex", broken);
+      await client.setText(project, root, broken);
       const r = await client.compile(project);
       expect(r.errors.length).toBeGreaterThan(0);
       expect(r.errors.some((e) => /Undefined control sequence/i.test(e.message))).toBe(true);
       expect(r.errors.some((e) => e.line === 4)).toBe(true);
     } finally {
-      await client.setText(project, "main.tex", original);
+      await client.setText(project, root, original);
     }
   });
 });

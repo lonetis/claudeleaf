@@ -314,6 +314,62 @@ describe.skipIf(!testProject)("integration", () => {
     }
   });
 
+  // -- projects & tags (throwaway items only: everything is prefixed and cleaned up) --
+  it("creates, tags, copies, renames, archives, trashes and deletes throwaway projects", async () => {
+    const PFX = "claudeleaf-vitest-";
+    const cleanup = async () => {
+      for (const p of (await client.listProjects()).filter((p) => p.name.startsWith(PFX) && p.accessLevel === "owner")) {
+        await client.deleteProject(p.id, p.name);
+      }
+      for (const t of (await client.listTags()).filter((t) => t.name.startsWith(PFX))) await client.deleteTag(t.id);
+    };
+    const find = async (id: string) => (await client.listProjects()).find((p) => p.id === id);
+    await cleanup();
+    try {
+      const a = await client.createProject(`${PFX}a`);
+      expect((await find(a.id))?.name).toBe(`${PFX}a`);
+
+      const tag = await client.createTag(`${PFX}tag`, "#123456");
+      expect([tag.name, tag.color, tag.projectCount]).toEqual([`${PFX}tag`, "#123456", 0]);
+      await client.tagProject(a.id, `${PFX}tag`);
+      expect((await client.listProjectsWithTags(`${PFX}tag`)).map((p) => p.id)).toEqual([a.id]);
+      expect((await client.listProjectsWithTags(`${PFX}tag`))[0].tags).toEqual([`${PFX}tag`]);
+      expect((await client.listTags()).find((t) => t.id === tag.id)?.projectCount).toBe(1);
+
+      await client.renameTag(`${PFX}tag`, `${PFX}tag2`);
+      const copy = await client.copyProject(a.id, `${PFX}b`, [`${PFX}tag2`]);
+      expect((await client.listProjectsWithTags(`${PFX}tag2`)).map((p) => p.id).sort()).toEqual([a.id, copy.id].sort());
+
+      await client.renameProject(copy.id, `${PFX}b2`);
+      expect((await find(copy.id))?.name).toBe(`${PFX}b2`);
+      expect((await client.listDocuments(copy.id)).map((d) => d.path)).toContain("main.tex"); // a usable project
+
+      await client.setArchived(copy.id);
+      expect((await find(copy.id))?.archived).toBe(true);
+      await client.setArchived(copy.id, false);
+      expect((await find(copy.id))?.archived).toBe(false);
+      await client.setTrashed(copy.id);
+      expect((await find(copy.id))?.trashed).toBe(true);
+      await client.setTrashed(copy.id, false);
+      expect((await find(copy.id))?.trashed).toBe(false);
+
+      await client.tagProject(a.id, `${PFX}tag2`, true);
+      expect((await client.listProjectsWithTags(`${PFX}tag2`)).map((p) => p.id)).toEqual([copy.id]);
+
+      await expect(client.deleteProject(copy.id, `${PFX}wrong`)).rejects.toThrow(/exactly the project's name/);
+      expect(await find(copy.id)).toBeDefined();
+      await client.deleteProject(copy.id, `${PFX}b2`);
+      expect(await find(copy.id)).toBeUndefined();
+
+      await client.deleteTag(`${PFX}tag2`);
+      expect((await client.listTags()).some((t) => t.name.startsWith(PFX))).toBe(false);
+    } finally {
+      // never let a failing cleanup hide the error that got us here
+      await cleanup().catch((e) => console.warn("cleanup of throwaway projects/tags failed:", String(e)));
+    }
+    expect((await client.listProjects()).filter((p) => p.name.startsWith(PFX))).toEqual([]);
+  });
+
   // -- project search --
   it("searches the whole project, including an edit made a moment ago", async () => {
     const A = "claudeleaf_vitest_s1.tex";

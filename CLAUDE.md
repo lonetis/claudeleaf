@@ -268,6 +268,21 @@ reported as "session expired" because anything but a 200 counted as invalid. A s
 for 60 s (`ensureValid(true)` forces one). `listProjects` goes through the account client, which caches the
 CSRF token instead of scraping the dashboard on every call, and retries 429/5xx like every other request.
 
+## Projects and tags (account level)
+
+`OverleafClient` owns an `AccountRestClient` (`rest.ts`) next to the per-project `RestClient`; both extend an
+internal `HttpClient` (cookie + CSRF + retry), the account one scraping its CSRF token from the dashboard.
+Endpoints (all verified live): `POST /project/new {projectName, template}`, `POST /project/<id>/clone
+{projectName, tags:[{id}]}` (tags must be `{id}` objects), `.../rename {newProjectName}`, `POST|DELETE
+.../archive`, `POST|DELETE .../trash`, `DELETE /project/<id>` (permanent; works without trashing first),
+`GET /tag`, `POST /tag {name,color}`, `POST /tag/<id>/rename`, `DELETE /tag/<id>`, `POST|DELETE
+/tag/<tagId>/project/<projectId>`. Projects carry no tag info: `GET /tag` returns each tag's `project_ids`,
+which `listProjectsWithTags` joins in. Tags and projects are referenced by name or id (`resolveTag`
+lists the available tags when nothing matches). Every mutation drops the cached project list. Safeguards:
+`deleteProject` needs `confirmName` equal to the exact name and the `owner` access level (a collaborator
+"deleting" would only be leaving), and closes the project's open session; `trash`/`archive` are the
+reversible alternatives. `overleaf_delete_tag` removes only the label.
+
 ## Searching
 
 `overleaf_search` searches one document; `overleaf_search_project` searches all of them (optionally
@@ -382,7 +397,9 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 `project(idOrName)` → `ProjectSession`. All document methods take a `project` (id or name) as
 the first argument and are `async`: `projectInfo`, `listDocuments`, `readDocument`, `getLines`,
 `documentVersion`, `search`, `insertAt`, `insert`, `append`, `deleteRange`, `replaceRange`,
-`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `uploadFile`, `downloadFile`, `downloadProjectZip`, `searchProject`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
+`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `uploadFile`, `downloadFile`, `downloadProjectZip`, `searchProject`, `listTags`, `listProjectsWithTags`,
+`createTag`, `renameTag`, `deleteTag`, `tagProject`, `createProject`, `copyProject`, `renameProject`, `setArchived`,
+`setTrashed`, `deleteProject`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
 `createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
 exposes the same methods without the leading `project` argument. Every edit method takes an
 optional trailing `EditOptions` (`{trackChanges?}`) — set `trackChanges` to submit the edit as

@@ -126,6 +126,15 @@ describe.skipIf(!testProject)("mcp e2e", () => {
         await client.deleteDocument(project, UP).catch(() => undefined);
       }
 
+      // tags: the tool exists, filtering by an unknown tag explains what is available
+      expect(names.has("overleaf_list_tags")).toBe(true);
+      expect(Array.isArray(JSON.parse(toolText(await mcp.callTool({ name: "overleaf_list_tags", arguments: {} }) as { content: unknown })))).toBe(true);
+      const unknownTag = await mcp.callTool({ name: "overleaf_list_projects", arguments: { tag: "claudeleaf-no-such-tag" } });
+      expect(unknownTag.isError).toBe(true);
+      expect(toolText(unknownTag as { content: unknown })).toMatch(/available:/);
+      const wrongName = await mcp.callTool({ name: "overleaf_delete_project", arguments: { project, confirmName: "definitely not its name" } });
+      expect(wrongName.isError).toBe(true); // the safeguard holds over MCP too
+
       // project-wide search
       const found = JSON.parse(toolText(await mcp.callTool({
         name: "overleaf_search_project",

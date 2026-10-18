@@ -1107,3 +1107,112 @@ describe("project search", () => {
     expect((await session.search("main.tex", "o+", { regex: true }))[0]).toEqual({ offset: 1, line: 0, column: 1, length: 2 });
   });
 });
+
+describe("projects and tags (account level)", () => {
+  const ID = (c: string) => c.repeat(24);
+  const PROJECTS = [
+    { id: ID("a"), name: "Thesis", accessLevel: "owner", archived: false, trashed: false },
+    { id: ID("b"), name: "Shared paper", accessLevel: "readAndWrite", archived: false, trashed: false },
+    { id: ID("c"), name: "Notes", accessLevel: "owner", archived: false, trashed: false },
+  ];
+  const TAGS = [
+    { _id: "t1", name: "Work", color: "#ff0000", project_ids: [ID("a"), ID("b")] },
+    { _id: "t2", name: "Ideas", project_ids: [] },
+  ];
+
+  function setup() {
+    const client = new OverleafClient(new Config());
+    const calls: unknown[][] = [];
+    const c = client as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    c.listProjects = async () => PROJECTS;
+    c.account = new Proxy({}, {
+      get: (_t, name: string) => async (...a: unknown[]) => {
+        calls.push([name, ...a]);
+        if (name === "listTags") return TAGS;
+        if (name === "createProject") return { project_id: "new-id" };
+        if (name === "cloneProject") return { project_id: "copy-id" };
+        if (name === "createTag") return { _id: "t9", name: a[0], color: a[1], project_ids: [] };
+        return {};
+      },
+    });
+    return { client, calls, c };
+  }
+
+  it("lists tags with counts, and projects with their tag names", async () => {
+    const { client } = setup();
+    expect((await client.listTags()).map((t) => [t.name, t.projectCount])).toEqual([["Work", 2], ["Ideas", 0]]);
+    const all = await client.listProjectsWithTags();
+    expect(all.map((p) => [p.name, p.tags])).toEqual([["Thesis", ["Work"]], ["Shared paper", ["Work"]], ["Notes", []]]);
+  });
+
+  it("filters projects by tag name (case-insensitive) or id, and lists the tags when it is unknown", async () => {
+    const { client } = setup();
+    expect((await client.listProjectsWithTags("work")).map((p) => p.name)).toEqual(["Thesis", "Shared paper"]);
+    expect((await client.listProjectsWithTags("t2")).map((p) => p.name)).toEqual([]);
+    await expect(client.listProjectsWithTags("nope")).rejects.toThrow(/available: Work, Ideas/);
+  });
+
+  it("validates tag names and colours before calling Overleaf", async () => {
+    const { client, calls } = setup();
+    await expect(client.createTag("  ")).rejects.toThrow(/must not be empty/);
+    await expect(client.createTag("x", "red")).rejects.toThrow(/hex value/);
+    expect(calls).toEqual([]);
+    expect((await client.createTag("New", "#00ff00")).id).toBe("t9");
+  });
+
+  it("tags and untags a project by name", async () => {
+    const { client, calls } = setup();
+    await client.tagProject("Notes", "ideas");
+    await client.tagProject("Notes", "Ideas", true);
+    expect(calls.filter((c) => /tagProject/i.test(String(c[0])))).toEqual([
+      ["tagProject", "t2", ID("c")],
+      ["untagProject", "t2", ID("c")],
+    ]);
+  });
+
+  it("copies a project filing the copy under tag ids, and invalidates the project cache", async () => {
+    const { client, calls, c } = setup();
+    c.projectList = PROJECTS;
+    expect(await client.copyProject("Thesis", "Thesis v2", ["work"])).toEqual({ id: "copy-id", name: "Thesis v2" });
+    expect(calls.find((x) => x[0] === "cloneProject")).toEqual(["cloneProject", ID("a"), "Thesis v2", ["t1"]]);
+    expect(c.projectList).toBeNull();
+  });
+
+  it("archives and trashes (and reverses), each time dropping the cached project list", async () => {
+    const { client, calls, c } = setup();
+    for (const run of [
+      () => client.setArchived("Notes"),
+      () => client.setArchived("Notes", false),
+      () => client.setTrashed("Notes"),
+      () => client.setTrashed("Notes", false),
+    ]) {
+      c.projectList = PROJECTS;
+      await run();
+      expect(c.projectList).toBeNull();
+    }
+    expect(calls.map((x) => x[0])).toEqual(["archiveProject", "unarchiveProject", "trashProject", "untrashProject"]);
+  });
+
+  it("refuses to delete without the exact name, or a project you do not own", async () => {
+    const { client, calls } = setup();
+    await expect(client.deleteProject("Thesis", "thesis")).rejects.toThrow(/exactly the project's name/);
+    await expect(client.deleteProject("Shared paper", "Shared paper")).rejects.toThrow(/only the owner/);
+    expect(calls).toEqual([]);
+  });
+
+  it("deletes with the exact name, closing its open session", async () => {
+    const { client, calls, c } = setup();
+    let closed = false;
+    c.projects.set(ID("a"), { close: () => (closed = true) });
+    expect(await client.deleteProject(ID("a"), "Thesis")).toEqual({ id: ID("a"), name: "Thesis" });
+    expect(calls).toEqual([["deleteProject", ID("a")]]);
+    expect([closed, c.projects.has(ID("a")), c.projectList]).toEqual([true, false, null]);
+  });
+
+  it("rejects empty or over-long project names", async () => {
+    const { client, calls } = setup();
+    await expect(client.createProject(" ")).rejects.toThrow(/must not be empty/);
+    await expect(client.renameProject("Notes", "x".repeat(151))).rejects.toThrow(/too long/);
+    expect(calls).toEqual([]);
+  });
+});

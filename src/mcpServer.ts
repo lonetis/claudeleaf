@@ -78,11 +78,129 @@ export function createServer(): McpServer {
   server.registerTool(
     "overleaf_list_projects",
     {
-      description: "List every Overleaf project the signed-in account can access (id, name, access).",
+      description:
+        "List every Overleaf project the signed-in account can access (id, name, access, archived/trashed) with " +
+        "the names of the tags each is filed under. Pass `tag` (name or id) to list only the projects under that tag.",
+      inputSchema: { tag: z.string().optional() },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ tag }) => result(await getClient().listProjectsWithTags(tag)),
+  );
+
+  server.registerTool(
+    "overleaf_list_tags",
+    {
+      description:
+        "List the tags available in the account (id, name, colour, how many projects are filed under each). " +
+        "Use overleaf_list_projects with `tag` to see which projects.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    async () => result(await getClient().listProjects()),
+    async () => result((await getClient().listTags()).map(({ projectIds: _ids, ...t }) => t)),
+  );
+
+  server.registerTool(
+    "overleaf_create_tag",
+    {
+      description: "Create a tag, optionally with a hex colour like #1a2b3c.",
+      inputSchema: { name: z.string(), color: z.string().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ name, color }) => result({ ok: true, ...(await getClient().createTag(name, color)) }),
+  );
+
+  server.registerTool(
+    "overleaf_rename_tag",
+    {
+      description: "Rename a tag (`tag` is its name or id).",
+      inputSchema: { tag: z.string(), newName: z.string() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ tag, newName }) => result({ ok: true, ...(await getClient().renameTag(tag, newName)) }),
+  );
+
+  server.registerTool(
+    "overleaf_delete_tag",
+    {
+      description: "Delete a tag. Only the label is removed; the projects filed under it are left untouched.",
+      inputSchema: { tag: z.string() },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async ({ tag }) => result({ ok: true, deleted: (await getClient().deleteTag(tag)).name }),
+  );
+
+  server.registerTool(
+    "overleaf_tag_project",
+    {
+      description:
+        "File a project under an existing tag (create it first with overleaf_create_tag), or with remove=true take " +
+        "it out of that tag.",
+      inputSchema: { project: z.string(), tag: z.string(), remove: z.boolean().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, tag, remove }) => result({ ok: true, ...(await getClient().tagProject(project, tag, remove ?? false)) }),
+  );
+
+  server.registerTool(
+    "overleaf_create_project",
+    {
+      description: "Create a new project. `template` is 'none' (blank, default) or 'example' (a small example project).",
+      inputSchema: { name: z.string(), template: z.enum(["none", "example"]).optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ name, template }) => result({ ok: true, ...(await getClient().createProject(name, template ?? "none")) }),
+  );
+
+  server.registerTool(
+    "overleaf_copy_project",
+    {
+      description: "Copy a project (files and settings) under a new name; `tags` are tag names/ids to file the copy under.",
+      inputSchema: { project: z.string(), newName: z.string(), tags: z.array(z.string()).optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, newName, tags }) => result({ ok: true, ...(await getClient().copyProject(project, newName, tags ?? [])) }),
+  );
+
+  server.registerTool(
+    "overleaf_rename_project",
+    {
+      description: "Rename a project.",
+      inputSchema: { project: z.string(), newName: z.string() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, newName }) => result({ ok: true, ...(await getClient().renameProject(project, newName)) }),
+  );
+
+  server.registerTool(
+    "overleaf_archive_project",
+    {
+      description: "Archive a project (hide it from the dashboard; nothing is deleted). archived=false brings it back.",
+      inputSchema: { project: z.string(), archived: z.boolean().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, archived }) => result({ ok: true, ...(await getClient().setArchived(project, archived ?? true)) }),
+  );
+
+  server.registerTool(
+    "overleaf_trash_project",
+    {
+      description: "Move a project to the trash (recoverable). trashed=false restores it. Permanent deletion is overleaf_delete_project.",
+      inputSchema: { project: z.string(), trashed: z.boolean().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, trashed }) => result({ ok: true, ...(await getClient().setTrashed(project, trashed ?? true)) }),
+  );
+
+  server.registerTool(
+    "overleaf_delete_project",
+    {
+      description:
+        "PERMANENTLY delete a project and all its files - this cannot be undone (prefer overleaf_trash_project or " +
+        "overleaf_archive_project). `confirmName` must be exactly the project's current name, and only the owner can delete.",
+      inputSchema: { project: z.string(), confirmName: z.string() },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async ({ project, confirmName }) => result({ ok: true, deleted: await getClient().deleteProject(project, confirmName) }),
   );
 
   server.registerTool(

@@ -34,41 +34,8 @@ export function sameOriginUrl(baseUrl: string, path: string): string {
 type EntityType = "doc" | "file" | "folder";
 
 /** List every project the signed-in account can access (via the dashboard JSON API). */
-export async function listProjects(
-  config: Config,
-  sessions: SessionManager,
-): Promise<ProjectSummary[]> {
-  const ch = cookieHeader(await sessions.ensureValid());
-  const timeout = () => AbortSignal.timeout(config.requestTimeout * 1000);
-  const dash = await fetch(`${config.baseUrl}/project`, {
-    headers: { Cookie: ch, "User-Agent": config.userAgent },
-    signal: timeout(),
-  });
-  const m = CSRF_RE.exec(await dash.text());
-  if (!m) throw new ClaudeleafError("could not load the project dashboard (session may be invalid)");
-  const res = await fetch(`${config.baseUrl}/api/project`, {
-    method: "POST",
-    headers: {
-      Cookie: ch,
-      "User-Agent": config.userAgent,
-      "X-CSRF-Token": m[1],
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: "{}",
-    signal: timeout(),
-  });
-  if (res.status !== 200) throw new ClaudeleafError(`listing projects failed (${res.status})`);
-  const data = (await res.json()) as { projects?: RawProject[] };
-  return (data.projects ?? []).map((p) => ({
-    id: p.id,
-    name: p.name,
-    accessLevel: p.accessLevel,
-    lastUpdated: p.lastUpdated,
-    owner: p.owner?.email,
-    archived: Boolean(p.archived),
-    trashed: Boolean(p.trashed),
-  }));
+export async function listProjects(config: Config, sessions: SessionManager): Promise<ProjectSummary[]> {
+  return new AccountRestClient(config, sessions).listProjects();
 }
 
 interface RawProject {
@@ -81,25 +48,29 @@ interface RawProject {
   owner?: { email?: string };
 }
 
-export class RestClient {
-  private csrf: string | null = null;
-  private userId: string | null = null;
+/**
+ * Cookie + CSRF + retry plumbing shared by the project-level and account-level clients. The CSRF
+ * token is scraped from `pageUrl` (a project page, or the dashboard for account operations).
+ */
+class HttpClient {
+  protected csrf: string | null = null;
+  protected userId: string | null = null;
 
   constructor(
-    private readonly config: Config,
-    private readonly sessions: SessionManager,
-    private readonly projectId: string,
+    protected readonly config: Config,
+    protected readonly sessions: SessionManager,
+    protected readonly pageUrl: string,
   ) {}
 
-  private async cookieHdr(forceRefresh: boolean): Promise<string> {
+  protected async cookieHdr(forceRefresh: boolean): Promise<string> {
     const cookies = forceRefresh ? await this.sessions.ensureValid(true) : this.sessions.cookies();
     return cookieHeader(cookies);
   }
 
-  private async ensureCsrf(forceRefresh = false): Promise<string> {
+  protected async ensureCsrf(forceRefresh = false): Promise<string> {
     if (this.csrf && !forceRefresh) return this.csrf;
     const ch = await this.cookieHdr(forceRefresh);
-    const res = await fetch(this.config.projectUrl(this.projectId), {
+    const res = await fetch(this.pageUrl, {
       headers: { Cookie: ch, "User-Agent": this.config.userAgent },
       signal: AbortSignal.timeout(this.config.requestTimeout * 1000),
     });
@@ -123,7 +94,7 @@ export class RestClient {
     return this.userId;
   }
 
-  private async request(
+  protected async request(
     method: "GET" | "POST" | "DELETE",
     path: string,
     payload?: object | FormData,
@@ -139,7 +110,7 @@ export class RestClient {
       const headers: Record<string, string> = {
         Cookie: ch,
         "User-Agent": this.config.userAgent,
-        Referer: this.config.projectUrl(this.projectId),
+        Referer: this.pageUrl,
         "X-CSRF-Token": await this.ensureCsrf(refresh),
         Accept: "application/json",
       };
@@ -183,6 +154,17 @@ export class RestClient {
     }
     const body = last ? (await last.text()).slice(0, 200) : "";
     throw new ClaudeleafError(`${method} ${path} failed (${last?.status ?? "?"}): ${body}`);
+  }
+
+}
+
+export class RestClient extends HttpClient {
+  constructor(
+    config: Config,
+    sessions: SessionManager,
+    private readonly projectId: string,
+  ) {
+    super(config, sessions, config.projectUrl(projectId));
   }
 
   createDoc(name: string, parentFolderId: string): Promise<{ _id?: string }> {
@@ -255,7 +237,7 @@ export class RestClient {
             headers: {
               Cookie: await this.cookieHdr(refresh),
               "User-Agent": this.config.userAgent,
-              Referer: this.config.projectUrl(this.projectId),
+              Referer: this.pageUrl,
               "X-CSRF-Token": await this.ensureCsrf(refresh),
               Accept: "application/json",
             },
@@ -348,7 +330,7 @@ export class RestClient {
       headers: {
         Cookie: ch,
         "User-Agent": this.config.userAgent,
-        Referer: this.config.projectUrl(this.projectId),
+        Referer: this.pageUrl,
       },
       signal: AbortSignal.timeout(this.config.compileTimeout * 1000),
     });
@@ -363,13 +345,108 @@ export class RestClient {
       headers: {
         Cookie: ch,
         "User-Agent": this.config.userAgent,
-        Referer: this.config.projectUrl(this.projectId),
+        Referer: this.pageUrl,
       },
       signal: AbortSignal.timeout(this.config.requestTimeout * 1000),
     });
     if (!res.ok) throw new ClaudeleafError(`fetching ${path} failed (${res.status})`);
     return res.text();
   }
+}
+
+/** Account-level operations: creating/copying/archiving/deleting projects and managing tags. */
+export class AccountRestClient extends HttpClient {
+  constructor(config: Config, sessions: SessionManager) {
+    super(config, sessions, `${config.baseUrl}/project`);
+  }
+
+  /**
+   * Every accessible project. Goes through the shared request path, so the CSRF token is cached
+   * (not re-scraped from the dashboard on every call) and 429/5xx answers are retried.
+   */
+  async listProjects(): Promise<ProjectSummary[]> {
+    const data = (await this.request("POST", "/api/project", {})) as { projects?: RawProject[] };
+    return (data.projects ?? []).map((p) => ({
+      id: p.id,
+      name: p.name,
+      accessLevel: p.accessLevel,
+      lastUpdated: p.lastUpdated,
+      owner: p.owner?.email,
+      archived: Boolean(p.archived),
+      trashed: Boolean(p.trashed),
+    }));
+  }
+
+  async createProject(name: string, template: "none" | "example" = "none"): Promise<{ project_id?: string }> {
+    return (await this.request("POST", "/project/new", { projectName: name, template })) as { project_id?: string };
+  }
+
+  /** `tags` are tag ids the copy is filed under. */
+  async cloneProject(projectId: string, name: string, tags: string[] = []): Promise<{ project_id?: string }> {
+    // The clone endpoint wants tag references as {id} objects (verified live); it files the copy under them.
+    return (await this.request("POST", `/project/${projectId}/clone`, {
+      projectName: name,
+      tags: tags.map((id) => ({ id })),
+    })) as {
+      project_id?: string;
+    };
+  }
+
+  async renameProject(projectId: string, name: string): Promise<void> {
+    await this.request("POST", `/project/${projectId}/rename`, { newProjectName: name });
+  }
+
+  async archiveProject(projectId: string): Promise<void> {
+    await this.request("POST", `/project/${projectId}/archive`);
+  }
+
+  async unarchiveProject(projectId: string): Promise<void> {
+    await this.request("DELETE", `/project/${projectId}/archive`);
+  }
+
+  async trashProject(projectId: string): Promise<void> {
+    await this.request("POST", `/project/${projectId}/trash`);
+  }
+
+  async untrashProject(projectId: string): Promise<void> {
+    await this.request("DELETE", `/project/${projectId}/trash`);
+  }
+
+  /** Permanently delete a project (irreversible). */
+  async deleteProject(projectId: string): Promise<void> {
+    await this.request("DELETE", `/project/${projectId}`);
+  }
+
+  async listTags(): Promise<RawTag[]> {
+    return (await this.request("GET", "/tag")) as RawTag[];
+  }
+
+  async createTag(name: string, color?: string): Promise<RawTag> {
+    return (await this.request("POST", "/tag", color ? { name, color } : { name })) as RawTag;
+  }
+
+  async renameTag(tagId: string, name: string): Promise<void> {
+    await this.request("POST", `/tag/${tagId}/rename`, { name });
+  }
+
+  async deleteTag(tagId: string): Promise<void> {
+    await this.request("DELETE", `/tag/${tagId}`);
+  }
+
+  async tagProject(tagId: string, projectId: string): Promise<void> {
+    await this.request("POST", `/tag/${tagId}/project/${projectId}`);
+  }
+
+  async untagProject(tagId: string, projectId: string): Promise<void> {
+    await this.request("DELETE", `/tag/${tagId}/project/${projectId}`);
+  }
+}
+
+export interface RawTag {
+  _id: string;
+  name: string;
+  color?: string;
+  project_ids?: string[];
 }
 
 interface RawOutputFile {

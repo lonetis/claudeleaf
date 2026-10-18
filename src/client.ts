@@ -15,8 +15,8 @@
 import { SessionManager } from "./auth.js";
 import { Config, parseProjectId } from "./config.js";
 import type { Document } from "./document.js";
-import { AuthError, ProjectNotFoundError } from "./errors.js";
-import { listProjects as restListProjects } from "./rest.js";
+import { AuthError, ClaudeleafError, ProjectNotFoundError } from "./errors.js";
+import { AccountRestClient, type RawTag } from "./rest.js";
 import { ProjectSession, type EditOptions } from "./session.js";
 import type { MatchOptions } from "./searchText.js";
 import type {
@@ -31,9 +31,32 @@ import type {
   ProjectSearchResult,
   ProjectInfo,
   ProjectSummary,
+  TagInfo,
   TrackedChange,
 } from "./types.js";
 import { Mutex } from "./util.js";
+
+function toTagInfo(t: RawTag): TagInfo {
+  return { id: t._id, name: t.name, color: t.color, projectCount: t.project_ids?.length ?? 0, projectIds: t.project_ids ?? [] };
+}
+
+/** A tag by id or name (exact, then case-insensitive); lists the available ones when none matches. */
+function resolveTag(tags: TagInfo[], ref: string): TagInfo {
+  const r = ref.trim();
+  const found =
+    tags.find((t) => t.id === r) ??
+    tags.find((t) => t.name === r) ??
+    tags.filter((t) => t.name.toLowerCase() === r.toLowerCase())[0];
+  if (!found) {
+    throw new ClaudeleafError(`no tag matching ${JSON.stringify(ref)} (available: ${tags.map((t) => t.name).join(", ") || "none"})`);
+  }
+  return found;
+}
+
+function assertName(name: string, what: string): void {
+  if (!name.trim()) throw new ClaudeleafError(`${what} must not be empty`);
+  if (name.trim().length > 150) throw new ClaudeleafError(`${what} is too long (max 150 characters)`);
+}
 
 export class OverleafClient {
   private readonly config: Config;
@@ -41,11 +64,13 @@ export class OverleafClient {
   private readonly projects = new Map<string, ProjectSession>();
   private readonly connecting = new Map<string, Promise<ProjectSession>>();
   private readonly resolveGuard = new Mutex();
+  private readonly account: AccountRestClient;
   private projectList: ProjectSummary[] | null = null;
 
   constructor(config?: Config) {
     this.config = config ?? Config.fromEnv();
     this.sessions = new SessionManager(this.config);
+    this.account = new AccountRestClient(this.config, this.sessions);
   }
 
   // -- account ----------------------------------------------------------
@@ -67,9 +92,123 @@ export class OverleafClient {
   /** List every accessible project (cached; pass `refresh=false` to reuse the cache). */
   async listProjects(refresh = true): Promise<ProjectSummary[]> {
     if (refresh || this.projectList === null) {
-      this.projectList = await restListProjects(this.config, this.sessions);
+      this.projectList = await this.account.listProjects();
     }
     return this.projectList;
+  }
+
+  // -- projects & tags (account-level) ---------------------------------
+  /** Every tag of the account, with the projects filed under it. */
+  async listTags(): Promise<TagInfo[]> {
+    return (await this.account.listTags()).map(toTagInfo);
+  }
+
+  /** Projects with the names of their tags, optionally only those under `tag` (name or id). */
+  async listProjectsWithTags(tag?: string): Promise<ProjectSummary[]> {
+    const [projects, tags] = await Promise.all([this.listProjects(true), this.listTags()]);
+    const wanted = tag === undefined ? undefined : resolveTag(tags, tag);
+    return projects
+      .filter((p) => !wanted || wanted.projectIds.includes(p.id))
+      .map((p) => ({ ...p, tags: tags.filter((t) => t.projectIds.includes(p.id)).map((t) => t.name) }));
+  }
+
+  async createTag(name: string, color?: string): Promise<TagInfo> {
+    assertName(name, "tag name");
+    if (color !== undefined && !/^#[0-9a-fA-F]{6}$/.test(color)) {
+      throw new ClaudeleafError(`color must be a hex value like #1a2b3c (got ${color})`);
+    }
+    return toTagInfo(await this.account.createTag(name.trim(), color));
+  }
+
+  async renameTag(tag: string, newName: string): Promise<TagInfo> {
+    assertName(newName, "tag name");
+    const t = resolveTag(await this.listTags(), tag);
+    await this.account.renameTag(t.id, newName.trim());
+    return { ...t, name: newName.trim() };
+  }
+
+  /** Delete a tag. Only the label goes away: the projects filed under it are untouched. */
+  async deleteTag(tag: string): Promise<TagInfo> {
+    const t = resolveTag(await this.listTags(), tag);
+    await this.account.deleteTag(t.id);
+    return t;
+  }
+
+  /** File a project under a tag, or take it out of it with `remove`. */
+  async tagProject(project: string, tag: string, remove = false): Promise<{ project: string; tag: string; tagged: boolean }> {
+    const [id] = await this.resolveGuard.runExclusive(() => this.resolveProject(project));
+    const t = resolveTag(await this.listTags(), tag);
+    if (remove) await this.account.untagProject(t.id, id);
+    else await this.account.tagProject(t.id, id);
+    return { project: id, tag: t.name, tagged: !remove };
+  }
+
+  async createProject(name: string, template: "none" | "example" = "none"): Promise<{ id: string; name: string }> {
+    assertName(name, "project name");
+    const res = await this.account.createProject(name.trim(), template);
+    if (!res.project_id) throw new ClaudeleafError("Overleaf did not return the new project's id");
+    this.projectList = null;
+    return { id: res.project_id, name: name.trim() };
+  }
+
+  /** Copy a project (its files and settings); `tags` are tag names/ids to file the copy under. */
+  async copyProject(project: string, newName: string, tags: string[] = []): Promise<{ id: string; name: string }> {
+    assertName(newName, "project name");
+    const [id] = await this.resolveGuard.runExclusive(() => this.resolveProject(project));
+    const all = tags.length ? await this.listTags() : [];
+    const res = await this.account.cloneProject(id, newName.trim(), tags.map((t) => resolveTag(all, t).id));
+    if (!res.project_id) throw new ClaudeleafError("Overleaf did not return the copy's id");
+    this.projectList = null;
+    return { id: res.project_id, name: newName.trim() };
+  }
+
+  async renameProject(project: string, newName: string): Promise<{ id: string; name: string }> {
+    assertName(newName, "project name");
+    const [id] = await this.resolveGuard.runExclusive(() => this.resolveProject(project));
+    await this.account.renameProject(id, newName.trim());
+    this.projectList = null;
+    return { id, name: newName.trim() };
+  }
+
+  /** Archive a project (hide it from the dashboard) or, with `archived=false`, bring it back. */
+  async setArchived(project: string, archived = true): Promise<{ id: string; archived: boolean }> {
+    const [id] = await this.resolveGuard.runExclusive(() => this.resolveProject(project));
+    if (archived) await this.account.archiveProject(id);
+    else await this.account.unarchiveProject(id);
+    this.projectList = null;
+    return { id, archived };
+  }
+
+  /** Move a project to the trash (recoverable) or, with `trashed=false`, restore it. */
+  async setTrashed(project: string, trashed = true): Promise<{ id: string; trashed: boolean }> {
+    const [id] = await this.resolveGuard.runExclusive(() => this.resolveProject(project));
+    if (trashed) await this.account.trashProject(id);
+    else await this.account.untrashProject(id);
+    this.projectList = null;
+    return { id, trashed };
+  }
+
+  /**
+   * Permanently delete a project (irreversible). Safeguards: `confirmName` must equal the project's
+   * exact name, and only the owner may delete (a collaborator would just be leaving the project).
+   */
+  async deleteProject(project: string, confirmName: string): Promise<{ id: string; name: string }> {
+    const [id] = await this.resolveGuard.runExclusive(() => this.resolveProject(project));
+    const summary = (await this.listProjects(true)).find((p) => p.id === id);
+    if (!summary) throw new ProjectNotFoundError(`project ${project} not found in this account`);
+    if (confirmName !== summary.name) {
+      throw new ClaudeleafError(
+        `refusing to delete: confirmName must be exactly the project's name (${JSON.stringify(summary.name)})`,
+      );
+    }
+    if (summary.accessLevel !== "owner") {
+      throw new ClaudeleafError(`only the owner can delete ${JSON.stringify(summary.name)} (your access: ${summary.accessLevel})`);
+    }
+    this.projects.get(id)?.close();
+    this.projects.delete(id);
+    await this.account.deleteProject(id);
+    this.projectList = null;
+    return { id, name: summary.name };
   }
 
   // -- project access ---------------------------------------------------

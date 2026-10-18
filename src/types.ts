@@ -58,9 +58,21 @@ export interface ProjectSearchResult {
   errors: { path: string; error: string }[];
 }
 
+/** A project tag (a label users file projects under in the dashboard). */
+export interface TagInfo {
+  id: string;
+  name: string;
+  /** Hex colour such as `#ff0000`, when set. */
+  color?: string;
+  projectCount: number;
+  projectIds: string[];
+}
+
 export interface ProjectSummary {
   id: string;
   name: string;
+  /** Names of the tags the project is filed under (only set by listProjectsWithTags). */
+  tags?: string[];
   accessLevel?: string;
   lastUpdated?: string;
   owner?: string;

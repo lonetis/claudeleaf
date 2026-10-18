@@ -33,6 +33,7 @@ import {
   TrackedChangeConflictError,
 } from "./errors.js";
 import { parseLatexLog } from "./logParser.js";
+import { outline, type OutlineEntry } from "./outline.js";
 import * as ot from "./ot.js";
 import { RealtimeConnection } from "./realtime.js";
 import { RestClient, type RawThread } from "./rest.js";
@@ -181,6 +182,34 @@ export class ProjectSession {
 
   async documentVersion(path: string): Promise<number> {
     return (await this.openDoc(path)).version;
+  }
+
+  /** Read lines `startLine..endLine` (0-based, inclusive; `endLine` is clamped to the last line). */
+  async readLines(
+    path: string,
+    startLine: number,
+    endLine?: number,
+  ): Promise<{ path: string; version: number; startLine: number; endLine: number; totalLines: number; text: string }> {
+    const doc = await this.openDoc(path);
+    const lines = doc.lines;
+    if (startLine < 0 || startLine >= lines.length) {
+      throw new EditError(`startLine ${startLine} out of range (document has ${lines.length} lines)`);
+    }
+    const last = Math.min(endLine ?? lines.length - 1, lines.length - 1);
+    if (last < startLine) throw new EditError(`endLine ${endLine} is before startLine ${startLine}`);
+    return {
+      path: doc.path,
+      version: doc.version,
+      startLine,
+      endLine: last,
+      totalLines: lines.length,
+      text: lines.slice(startLine, last + 1).join("\n"),
+    };
+  }
+
+  /** Sectioning commands of a document with the line range each section spans (0-based). */
+  async outline(path: string): Promise<OutlineEntry[]> {
+    return outline((await this.openDoc(path)).lines);
   }
 
   async search(path: string, query: string): Promise<{ offset: number; line: number; column: number }[]> {
@@ -581,7 +610,12 @@ export class ProjectSession {
   }
 
   async createFolder(name: string, folder?: string): Promise<{ _id?: string }> {
-    return this.rest.createFolder(name, this.folderId(folder));
+    const parentId = this.folderId(folder);
+    const result = await this.rest.createFolder(name, parentId);
+    if (result._id) {
+      this.insertFolderIntoTree(parentId, { _id: result._id, name }); // no-op if the realtime event won
+    }
+    return result;
   }
 
   async deleteDocument(path: string): Promise<void> {
@@ -652,6 +686,7 @@ export class ProjectSession {
       success: raw.status === "success",
       errors: entries.filter((e) => e.level === "error"),
       warnings: entries.filter((e) => e.level === "warning"),
+      badBoxes: entries.filter((e) => e.level === "typesetting"),
       log,
       outputFiles,
       pdfUrl: outputFiles.find((f) => f.path === "output.pdf")?.url,
@@ -1033,7 +1068,7 @@ export class ProjectSession {
     if (!root) return;
     const walk = (f: Record<string, any>): boolean => {
       if (f._id === parentId) {
-        (f.folders ??= []).push(node);
+        if (!((f.folders ??= []) as Record<string, any>[]).some((x) => x._id === folder._id)) f.folders.push(node);
         return true;
       }
       return ((f.folders as Record<string, any>[]) ?? []).some(walk);

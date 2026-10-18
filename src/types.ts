@@ -138,6 +138,8 @@ export interface CompileResult {
   errors: LogEntry[];
   /** Parsed LaTeX warnings. */
   warnings: LogEntry[];
+  /** Typesetting problems (Overfull/Underfull boxes), with file and 1-based line when known. */
+  badBoxes: LogEntry[];
   /** The raw `output.log` text (empty if it could not be fetched). */
   log: string;
   /** All output files (the PDF, logs, aux, ...). */

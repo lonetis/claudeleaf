@@ -98,6 +98,36 @@ export function createServer(): McpServer {
   );
 
   server.registerTool(
+    "overleaf_read_lines",
+    {
+      description:
+        "Read lines startLine..endLine (0-based, inclusive; endLine defaults to the last line) of a " +
+        "document, with its current version and total line count. Use overleaf_outline to find a section's range.",
+      inputSchema: {
+        project: z.string(),
+        path: z.string(),
+        startLine: z.number().int(),
+        endLine: z.number().int().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project, path, startLine, endLine }) =>
+      result(await getClient().readLines(project, path, startLine, endLine)),
+  );
+
+  server.registerTool(
+    "overleaf_outline",
+    {
+      description:
+        "List a LaTeX document's sectioning commands (\\part ... \\subparagraph) with title and the " +
+        "0-based line range each section spans, ready to pass to overleaf_read_lines. Commented-out headings are ignored.",
+      inputSchema: { project: z.string(), path: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project, path }) => result(await getClient().outline(project, path)),
+  );
+
+  server.registerTool(
     "overleaf_search",
     {
       description: "Find every occurrence of a literal string in a document. Returns offset/line/column.",
@@ -232,6 +262,19 @@ export function createServer(): McpServer {
       const source = path ?? Buffer.from(base64 as string, "base64");
       const res = await getClient().uploadFile(project, source, folder, name);
       return result({ ok: true, path: res.path, id: res._id });
+    },
+  );
+
+  server.registerTool(
+    "overleaf_create_folder",
+    {
+      description: "Create a folder. `folder` is the parent folder path, or omit for the project root.",
+      inputSchema: { project: z.string(), name: z.string(), folder: z.string().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, name, folder }) => {
+      const res = await getClient().createFolder(project, name, folder);
+      return result({ ok: true, name, id: res._id });
     },
   );
 
@@ -373,7 +416,8 @@ export function createServer(): McpServer {
     "overleaf_compile",
     {
       description:
-        "Recompile a project's LaTeX and return the status and parsed log. `errors`/`warnings` " +
+        "Recompile a project's LaTeX and return the status and parsed log. `badBoxes` lists " +
+        "Overfull/Underfull box problems (layout issues such as text sticking into the margin). `errors`/`warnings` " +
         "list problems with file and line (line is 1-based, like the editor — subtract 1 for the " +
         "0-based insert/delete tools); they can be non-empty even when the compile succeeded " +
         "(LaTeX recovers). Set includeLog=true to also return the full raw output.log.",
@@ -392,6 +436,7 @@ export function createServer(): McpServer {
         success: r.success,
         errors: r.errors,
         warnings: r.warnings,
+        badBoxes: r.badBoxes,
         pdfUrl: r.pdfUrl,
         ...(includeLog ? { log: r.log } : {}),
       });

@@ -243,7 +243,9 @@ build) — without it the fetch 404s. `output.log` is the pdfTeX log; `output.pd
 following `l.<n> <src>` pins the source line), warnings are `LaTeX/Package/Class ... Warning:`
 (may wrap; `on input line <n>` gives the line), and bad boxes are `Overfull/Underfull`. Files
 are attributed best-effort from the log's `(filename ... )` nesting. `ProjectSession.compile`
-returns `{status, success, errors, warnings, log, outputFiles, pdfUrl}`.
+returns `{status, success, errors, warnings, badBoxes, log, outputFiles, pdfUrl}`. Overleaf answers
+`too-recently-compiled` (no files, no log) to a compile that follows another too closely; `compile`
+waits and retries rather than reporting that as a clean build.
 
 ## Reliability & concurrency model (in `ProjectSession`)
 
@@ -281,7 +283,7 @@ state; instead:
 - **MCP server stays minimal** — every tool is a one-line wrapper; the server stays alive
   until the client disconnects (stdin close), then exits. Each tool carries MCP
   `annotations`. `readOnlyHint` is `true` for the reads (`list_projects`, `project_info`,
-  `list_documents`, `read_document`, `search`, `connected_users`, `list_comments`,
+  `list_documents`, `read_document`, `read_lines`, `outline`, `search`, `connected_users`, `list_comments`,
   `list_tracked_changes`, `compile`)
   and `false` for the writes. `compile` is read-only (it never mutates project content) but
   also `idempotentHint: false`, since each call kicks off a fresh build. The writes set
@@ -290,7 +292,7 @@ state; instead:
   `delete_range`, `delete_lines`, `set_document`, `delete_document`, `accept_tracked_changes`
   — an accepted suggestion can no longer be rejected — and `upload_file`, which replaces a
   same-named file), `false` for the purely additive ones (`insert_text`,
-  `append_text`, `create_document`, `add_comment` — which only annotates, leaving the text
+  `append_text`, `create_document`, `create_folder`, `add_comment` — which only annotates, leaving the text
   unchanged — `resolve_comments`/`reopen_comments` (reversible, also `idempotentHint: true`) and `rename_document`, which changes a name, losing no content). The seven write
   tools that change document text also take an optional `trackChanges` to submit as a
   review-mode suggestion.
@@ -315,7 +317,7 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 `project(idOrName)` → `ProjectSession`. All document methods take a `project` (id or name) as
 the first argument and are `async`: `projectInfo`, `listDocuments`, `readDocument`, `getLines`,
 `documentVersion`, `search`, `insertAt`, `insert`, `append`, `deleteRange`, `replaceRange`,
-`replaceText`, `setText`, `deleteLines`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
+`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
 `uploadFile`, `createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
 exposes the same methods without the leading `project` argument. Every edit method takes an
 optional trailing `EditOptions` (`{trackChanges?}`) — set `trackChanges` to submit the edit as
@@ -330,8 +332,10 @@ into the `\n`-joined text — **except** compile-log line numbers (`CompileResul
 `warnings[].line`), which are 1-based (LaTeX/editor convention). The MCP tools (`overleaf_*`,
 each takes `project`) wrap the most common
 operations — a curated subset of the SDK (e.g. `getLines`, `documentVersion`, `insertAt`,
-`setCursor`, `createFolder`, `resync` have no dedicated tool); `overleaf_compile` triggers a
-recompile and returns the status + parsed errors/warnings (and the raw log on request).
+`setCursor`, `resync` have no dedicated tool); `overleaf_compile` triggers a
+recompile and returns the status + parsed errors/warnings/bad boxes (and the raw log on request).
+`overleaf_read_lines` reads a 0-based inclusive line range (with version and total line count) and
+`overleaf_outline` lists `\section`-style headings with the line range of each section (`src/outline.ts`).
 
 ## Testing
 

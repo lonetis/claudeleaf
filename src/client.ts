@@ -165,6 +165,14 @@ export class OverleafClient {
     return (await this.project(project)).documentVersion(path);
   }
 
+  async readLines(project: string, path: string, startLine: number, endLine?: number) {
+    return (await this.project(project)).readLines(path, startLine, endLine);
+  }
+
+  async outline(project: string, path: string) {
+    return (await this.project(project)).outline(path);
+  }
+
   async search(project: string, path: string, query: string) {
     return (await this.project(project)).search(path, query);
   }

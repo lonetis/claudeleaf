@@ -25,6 +25,7 @@ import type {
   ConnectedUser,
   Cookies,
   Entity,
+  FolderInfo,
   ProjectInfo,
   ProjectSummary,
   TrackedChange,
@@ -152,6 +153,10 @@ export class OverleafClient {
     return (await this.project(project)).listDocuments(includeFiles);
   }
 
+  async listFolders(project: string): Promise<FolderInfo[]> {
+    return (await this.project(project)).listFolders();
+  }
+
   // -- reading ----------------------------------------------------------
   async readDocument(project: string, path: string): Promise<string> {
     return (await this.project(project)).readDocument(path);
@@ -273,6 +278,14 @@ export class OverleafClient {
 
   async renameDocument(project: string, path: string, newName: string): Promise<void> {
     await (await this.project(project)).renameDocument(path, newName);
+  }
+
+  async moveEntity(project: string, path: string, destFolder?: string) {
+    return (await this.project(project)).moveEntity(path, destFolder);
+  }
+
+  async deleteFolder(project: string, path: string, recursive = false) {
+    return (await this.project(project)).deleteFolder(path, recursive);
   }
 
   // -- compile ----------------------------------------------------------

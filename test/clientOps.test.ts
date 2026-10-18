@@ -3,7 +3,14 @@ import { describe, it, expect } from "vitest";
 import { SessionManager } from "../src/auth.js";
 import { OverleafClient } from "../src/client.js";
 import { Config } from "../src/config.js";
-import { EditConflictError, EditError, NotTransmittedError, ProjectNotFoundError, TrackedChangeConflictError } from "../src/errors.js";
+import {
+  DocumentNotFoundError,
+  EditConflictError,
+  EditError,
+  NotTransmittedError,
+  ProjectNotFoundError,
+  TrackedChangeConflictError,
+} from "../src/errors.js";
 import * as ot from "../src/ot.js";
 import { ProjectSession } from "../src/session.js";
 
@@ -774,5 +781,125 @@ describe("optimistic concurrency (expectedVersion)", () => {
     const { session } = makeSession("hello", 9);
     await session.append("main.tex", "x");
     expect(await session.readDocument("main.tex")).toBe("hello\nx");
+  });
+});
+
+describe("folders: move and delete", () => {
+  const folder = (id: string, name: string, folders: unknown[] = []) => ({ _id: id, name, docs: [], fileRefs: [], folders });
+
+  /** root: main.tex, a/{x.tex, img.png (file), b/y.tex}, c/ (empty) */
+  function makeTree() {
+    const { session } = makeSession("x");
+    const calls: [string, ...unknown[]][] = [];
+    const s = session as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    s.project = {
+      rootFolder: [folder("root", "rootFolder", [folder("fa", "a", [folder("fb", "b")]), folder("fc", "c")])],
+    };
+    s.rootFolderId = "root";
+    s.entities = [
+      { id: "d0", name: "main.tex", path: "main.tex", type: "doc", folderId: "root" },
+      { id: "d1", name: "x.tex", path: "a/x.tex", type: "doc", folderId: "fa" },
+      { id: "f1", name: "img.png", path: "a/img.png", type: "file", folderId: "fa" },
+      { id: "d2", name: "y.tex", path: "a/b/y.tex", type: "doc", folderId: "fb" },
+    ];
+    s.rest = {
+      moveEntity: async (...a: unknown[]) => void calls.push(["move", ...a]),
+      deleteEntity: async (...a: unknown[]) => void calls.push(["delete", ...a]),
+    };
+    const paths = () => s.entities.map((e: { path: string }) => e.path).sort();
+    return { session, calls, paths, event: (n: string, a: unknown[]) => s.onEvent(n, a) };
+  }
+
+  it("registers a new document once, whether the realtime event or the REST reply comes first", async () => {
+    const { session, event } = makeTree();
+    (session as any).rest.createDoc = async () => ({ _id: "dn" }); // eslint-disable-line @typescript-eslint/no-explicit-any
+    event("reciveNewDoc", ["root", { _id: "dn", name: "new.tex" }]); // event first
+    await session.createDocument("new.tex");
+    event("reciveNewDoc", ["root", { _id: "dn", name: "new.tex" }]); // and a repeat
+    expect(session.listDocuments().filter((d) => d.path === "new.tex")).toHaveLength(1);
+  });
+
+  it("lists folders with their full paths", () => {
+    expect(makeTree().session.listFolders().map((f) => f.path)).toEqual(["a", "a/b", "c"]);
+  });
+
+  it("moves a document into a folder and back to the root", async () => {
+    const { session, calls, paths } = makeTree();
+    await session.moveEntity("main.tex", "c");
+    expect(calls).toEqual([["move", "d0", "doc", "fc"]]);
+    expect(paths()).toContain("c/main.tex");
+    await session.moveEntity("c/main.tex", "/");
+    expect(calls[1]).toEqual(["move", "d0", "doc", "root"]);
+    expect(paths()).toContain("main.tex");
+  });
+
+  it("moves a folder and re-paths everything inside it", async () => {
+    const { session, calls, paths } = makeTree();
+    await session.moveEntity("a", "c");
+    expect(calls).toEqual([["move", "fa", "folder", "fc"]]);
+    expect(paths()).toEqual(["c/a/b/y.tex", "c/a/img.png", "c/a/x.tex", "main.tex"]);
+    expect(session.listFolders().map((f) => f.path)).toEqual(["c", "c/a", "c/a/b"]);
+  });
+
+  it("moving to where it already is is a no-op", async () => {
+    const { session, calls } = makeTree();
+    await session.moveEntity("a/x.tex", "a");
+    await session.moveEntity("a/b", "a");
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses to move a folder into itself or a subfolder", async () => {
+    const { session, calls } = makeTree();
+    await expect(session.moveEntity("a", "a")).rejects.toBeInstanceOf(EditError);
+    await expect(session.moveEntity("a", "a/b")).rejects.toThrow(/into itself/);
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a move that would collide with an existing name", async () => {
+    const { session, calls } = makeTree();
+    (session as any).entities.push({ id: "d9", name: "x.tex", path: "x.tex", type: "doc", folderId: "root" }); // eslint-disable-line @typescript-eslint/no-explicit-any
+    await expect(session.moveEntity("a/x.tex", "/")).rejects.toThrow(/already exists/);
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects unknown items and destinations", async () => {
+    const { session } = makeTree();
+    await expect(session.moveEntity("nope.tex", "c")).rejects.toBeInstanceOf(DocumentNotFoundError);
+    await expect(session.moveEntity("main.tex", "nope")).rejects.toBeInstanceOf(DocumentNotFoundError);
+  });
+
+  it("refuses to delete a non-empty folder unless recursive, reporting what is inside", async () => {
+    const { session, calls } = makeTree();
+    await expect(session.deleteFolder("a")).rejects.toThrow(/2 documents, 1 files, 1 subfolders/);
+    expect(calls).toEqual([]);
+  });
+
+  it("deletes a folder recursively, dropping its whole subtree locally", async () => {
+    const { session, calls, paths } = makeTree();
+    const r = await session.deleteFolder("a", true);
+    expect(r).toEqual({ deleted: "a", documents: 2, files: 1, folders: 1 });
+    expect(calls).toEqual([["delete", "fa", "folder"]]);
+    expect(paths()).toEqual(["main.tex"]);
+    expect(session.listFolders().map((f) => f.path)).toEqual(["c"]);
+  });
+
+  it("deletes an empty folder without recursive", async () => {
+    const { session, calls } = makeTree();
+    await session.deleteFolder("c");
+    expect(calls).toEqual([["delete", "fc", "folder"]]);
+  });
+
+  it("keeps local state right when the realtime events repeat or come from a collaborator", async () => {
+    const { session, paths, event } = makeTree();
+    await session.moveEntity("a", "c");
+    event("reciveEntityMove", ["fa", "fc"]); // echo of our own move: must not change anything
+    expect(session.listFolders().map((f) => f.path)).toEqual(["c", "c/a", "c/a/b"]);
+    event("reciveEntityMove", ["d2", "root"]); // a collaborator moves a doc out
+    expect(paths()).toContain("y.tex");
+    event("removeEntity", ["fc", "editor"]); // a collaborator deletes c (one event for the subtree)
+    expect(paths()).toEqual(["main.tex", "y.tex"]);
+    expect(session.listFolders()).toEqual([]);
+    event("reciveEntityRename", ["d0", "paper.tex"]);
+    expect(paths()).toContain("paper.tex");
   });
 });

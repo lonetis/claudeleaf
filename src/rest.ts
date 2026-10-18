@@ -227,6 +227,13 @@ export class RestClient {
     await this.request("DELETE", `/project/${this.projectId}/${type}/${entityId}`);
   }
 
+  /** Move a doc, file or folder into `folderId` (the destination folder's id). */
+  async moveEntity(entityId: string, type: EntityType, folderId: string): Promise<void> {
+    await this.request("POST", `/project/${this.projectId}/${type}/${entityId}/move`, {
+      folder_id: folderId,
+    });
+  }
+
   async renameEntity(entityId: string, type: EntityType, name: string): Promise<void> {
     await this.request("POST", `/project/${this.projectId}/${type}/${entityId}/rename`, { name });
   }

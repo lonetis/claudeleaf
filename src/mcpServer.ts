@@ -90,12 +90,22 @@ export function createServer(): McpServer {
   server.registerTool(
     "overleaf_list_documents",
     {
-      description: "List the documents in a project. Set includeFiles=true to also list binary files.",
-      inputSchema: { project: z.string(), includeFiles: z.boolean().optional() },
+      description:
+        "List the documents in a project. Set includeFiles=true to also list binary files. Set " +
+        "includeFolders=true to get {documents, folders} instead, where folders lists every folder " +
+        "(including empty ones) with its path.",
+      inputSchema: {
+        project: z.string(),
+        includeFiles: z.boolean().optional(),
+        includeFolders: z.boolean().optional(),
+      },
       annotations: { readOnlyHint: true },
     },
-    async ({ project, includeFiles }) =>
-      result(await getClient().listDocuments(project, includeFiles ?? false)),
+    async ({ project, includeFiles, includeFolders }) => {
+      const documents = await getClient().listDocuments(project, includeFiles ?? false);
+      if (!includeFolders) return result(documents);
+      return result({ documents, folders: await getClient().listFolders(project) });
+    },
   );
 
   server.registerTool(
@@ -296,9 +306,36 @@ export function createServer(): McpServer {
   );
 
   server.registerTool(
+    "overleaf_move",
+    {
+      description:
+        "Move a document, file or folder into another folder. `path` is the item's path; `folder` is the " +
+        "destination folder path, or omit/'/' for the project root. Refuses if the name already exists at " +
+        "the destination or a folder would move into itself. Moving does not rewrite \\input / " +
+        "\\includegraphics paths in the LaTeX sources - fix those afterwards.",
+      inputSchema: { project: z.string(), path: z.string(), folder: z.string().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, path, folder }) => result({ ok: true, ...(await getClient().moveEntity(project, path, folder)) }),
+  );
+
+  server.registerTool(
+    "overleaf_delete_folder",
+    {
+      description:
+        "Delete a folder by path. A non-empty folder is refused unless recursive=true, which deletes " +
+        "everything inside it (subfolders, documents and files) - check overleaf_list_documents first.",
+      inputSchema: { project: z.string(), path: z.string(), recursive: z.boolean().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async ({ project, path, recursive }) =>
+      result({ ok: true, ...(await getClient().deleteFolder(project, path, recursive ?? false)) }),
+  );
+
+  server.registerTool(
     "overleaf_delete_document",
     {
-      description: "Delete a document or file from a project.",
+      description: "Delete a document or file from a project (use overleaf_delete_folder for folders).",
       inputSchema: { project: z.string(), path: z.string() },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },

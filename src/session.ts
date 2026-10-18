@@ -45,6 +45,7 @@ import type {
   Entity,
   OutputFile,
   ProjectInfo,
+  FolderInfo,
   TrackedChange,
 } from "./types.js";
 import { findConflicts, foreignChanges, parseChanges, type ParsedChange } from "./trackedChanges.js";
@@ -174,6 +175,11 @@ export class ProjectSession {
     return this.entities
       .filter((e) => includeFiles || e.type === "doc")
       .map((e) => ({ id: e.id, path: e.path, name: e.name, type: e.type }));
+  }
+
+  /** Every folder of the project (root excluded), with its full path. */
+  listFolders(): FolderInfo[] {
+    return this.allFolders().map(({ node, path }) => ({ id: node._id as string, name: node.name as string, path }));
   }
 
   // -- reading ----------------------------------------------------------
@@ -559,7 +565,8 @@ export class ProjectSession {
   async createDocument(name: string, folder?: string): Promise<{ _id?: string }> {
     const folderId = this.folderId(folder);
     const result = await this.rest.createDoc(name, folderId);
-    if (result._id) {
+    // The realtime `reciveNewDoc` event may land before or after this; register the doc once.
+    if (result._id && !this.entities.some((e) => e.id === result._id)) {
       this.entities.push({
         id: result._id,
         name,
@@ -636,6 +643,61 @@ export class ProjectSession {
     const parent = entity.path.includes("/") ? entity.path.replace(/\/[^/]*$/, "") : "";
     entity.name = newName;
     entity.path = parent ? `${parent}/${newName}` : newName;
+  }
+
+  /**
+   * Move a document, file or folder into `destFolder` (a folder path; omit or "/" for the
+   * project root). Paths of everything inside a moved folder are updated.
+   */
+  async moveEntity(path: string, destFolder?: string): Promise<{ moved: string; to: string }> {
+    const destId = this.destFolderId(destFolder);
+    const destPath = this.folderPathById(destId);
+    const entity = this.findEntity(path);
+    if (entity) {
+      if (entity.folderId === destId) return { moved: entity.path, to: destPath };
+      this.assertFreeName(entity.name, destId, destPath);
+      await this.rest.moveEntity(entity.id, entity.type, destId);
+      this.applyEntityMove(entity.id, destId);
+      return { moved: path, to: destPath };
+    }
+    const folder = this.resolveFolder(path);
+    const folderId = folder.node._id as string;
+    if (this.subtreeIds(folder.node).has(destId)) {
+      throw new EditError(`cannot move folder ${folder.path} into itself or one of its subfolders`);
+    }
+    if (folder.parentId === destId) return { moved: folder.path, to: destPath };
+    this.assertFreeName(folder.node.name as string, destId, destPath);
+    await this.rest.moveEntity(folderId, "folder", destId);
+    this.applyEntityMove(folderId, destId);
+    return { moved: folder.path, to: destPath };
+  }
+
+  /**
+   * Delete a folder. A non-empty folder is only deleted with `recursive` - the whole subtree
+   * (subfolders, documents and files) goes with it.
+   */
+  async deleteFolder(
+    path: string,
+    recursive = false,
+  ): Promise<{ deleted: string; documents: number; files: number; folders: number }> {
+    const folder = this.resolveFolder(path);
+    const ids = this.subtreeIds(folder.node);
+    const inside = this.entities.filter((e) => e.folderId && ids.has(e.folderId));
+    const counts = {
+      deleted: folder.path,
+      documents: inside.filter((e) => e.type === "doc").length,
+      files: inside.filter((e) => e.type === "file").length,
+      folders: ids.size - 1,
+    };
+    if (!recursive && (inside.length > 0 || counts.folders > 0)) {
+      throw new EditError(
+        `folder ${folder.path} is not empty (${counts.documents} documents, ${counts.files} files, ` +
+          `${counts.folders} subfolders); pass recursive=true to delete it with everything inside`,
+      );
+    }
+    await this.rest.deleteEntity(folder.node._id as string, "folder");
+    this.applyFolderRemoval(folder.node._id as string);
+    return counts;
   }
 
   // -- compile ----------------------------------------------------------
@@ -769,6 +831,137 @@ export class ProjectSession {
       return null;
     };
     return walk(root, "") ?? "";
+  }
+
+  /** Every folder (root excluded) with its path and parent id, parents before children. */
+  private allFolders(): { node: Record<string, any>; path: string; parentId: string }[] {
+    const out: { node: Record<string, any>; path: string; parentId: string }[] = [];
+    const root = (this.project.rootFolder as Record<string, any>[])?.[0];
+    const walk = (folder: Record<string, any>, prefix: string): void => {
+      for (const sub of (folder.folders as Record<string, any>[]) ?? []) {
+        const path = prefix + sub.name;
+        out.push({ node: sub, path, parentId: folder._id as string });
+        walk(sub, path + "/");
+      }
+    };
+    if (root) walk(root, "");
+    return out;
+  }
+
+  /** Resolve a folder by exact path or id (a bare name only if it is unambiguous). */
+  private resolveFolder(ref: string): { node: Record<string, any>; path: string; parentId: string } {
+    const want = ref.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+    const all = this.allFolders();
+    const exact = all.find((f) => f.path === want || f.node._id === want);
+    if (exact) return exact;
+    const byName = all.filter((f) => f.node.name === want);
+    if (byName.length === 1) return byName[0];
+    if (byName.length > 1) {
+      throw new DocumentNotFoundError(
+        `folder name ${ref} is ambiguous (${byName.map((f) => f.path).join(", ")}); use the full path`,
+      );
+    }
+    throw new DocumentNotFoundError(
+      `no folder matching ${ref} (known: ${all.map((f) => f.path).join(", ") || "none"})`,
+    );
+  }
+
+  private destFolderId(dest?: string): string {
+    if (!dest || dest.trim() === "" || dest.trim() === "/") {
+      if (!this.rootFolderId) throw new ClaudeleafError("root folder id unknown");
+      return this.rootFolderId;
+    }
+    return this.resolveFolder(dest).node._id as string;
+  }
+
+  /** An entity (doc/file) by exact path or id, or undefined - never a guess by bare name. */
+  private findEntity(pathOrId: string): Entity | undefined {
+    const ref = pathOrId.trim().replace(/^\/+/, "");
+    return this.entities.find((e) => e.path === ref || e.id === ref);
+  }
+
+  private subtreeIds(node: Record<string, any>): Set<string> {
+    const ids = new Set<string>([node._id as string]);
+    for (const sub of (node.folders as Record<string, any>[]) ?? []) {
+      for (const id of this.subtreeIds(sub)) ids.add(id);
+    }
+    return ids;
+  }
+
+  private assertFreeName(name: string, destId: string, destPath: string): void {
+    const clash =
+      this.entities.some((e) => e.folderId === destId && e.name === name) ||
+      this.allFolders().some((f) => f.parentId === destId && f.node.name === name);
+    if (clash) {
+      throw new EditError(`${destPath ? destPath + "/" : ""}${name} already exists; rename it or pick another folder`);
+    }
+  }
+
+  /** Recompute the path of every entity living in one of `folderIds` from the (updated) tree. */
+  private repath(folderIds: Set<string>): void {
+    for (const e of this.entities) {
+      if (e.folderId && folderIds.has(e.folderId)) {
+        const parent = this.folderPathById(e.folderId);
+        e.path = (parent ? parent + "/" : "") + e.name;
+      }
+    }
+  }
+
+  /** Apply a move (REST result or realtime event) of a doc/file/folder; idempotent. */
+  private applyEntityMove(entityId: string, destFolderId: string): void {
+    const folder = this.allFolders().find((f) => f.node._id === entityId);
+    if (folder) {
+      if (folder.parentId === destFolderId) return;
+      const root = (this.project.rootFolder as Record<string, any>[])?.[0];
+      const detach = (f: Record<string, any>): boolean => {
+        const list = (f.folders as Record<string, any>[]) ?? [];
+        const i = list.findIndex((x) => x._id === entityId);
+        if (i >= 0) {
+          list.splice(i, 1);
+          return true;
+        }
+        return list.some(detach);
+      };
+      if (!root || !detach(root)) return;
+      const attach = (f: Record<string, any>): boolean => {
+        if (f._id === destFolderId) {
+          (f.folders ??= []).push(folder.node);
+          return true;
+        }
+        return ((f.folders as Record<string, any>[]) ?? []).some(attach);
+      };
+      attach(root);
+      this.repath(this.subtreeIds(folder.node));
+      return;
+    }
+    const parentPath = this.folderPathById(destFolderId);
+    for (const e of this.entities) {
+      if (e.id === entityId) {
+        e.folderId = destFolderId;
+        e.path = (parentPath ? parentPath + "/" : "") + e.name;
+      }
+    }
+  }
+
+  /** Drop a folder and everything inside it from the local state; idempotent. */
+  private applyFolderRemoval(folderId: string): boolean {
+    const folder = this.allFolders().find((f) => f.node._id === folderId);
+    if (!folder) return false;
+    const ids = this.subtreeIds(folder.node);
+    const root = (this.project.rootFolder as Record<string, any>[])?.[0];
+    const detach = (f: Record<string, any>): boolean => {
+      const list = (f.folders as Record<string, any>[]) ?? [];
+      const i = list.findIndex((x) => x._id === folderId);
+      if (i >= 0) {
+        list.splice(i, 1);
+        return true;
+      }
+      return list.some(detach);
+    };
+    if (root) detach(root);
+    for (const e of this.entities) if (e.folderId && ids.has(e.folderId)) this.docs.delete(e.id);
+    this.entities = this.entities.filter((e) => !(e.folderId && ids.has(e.folderId)));
+    return true;
   }
 
   // -- internals: editing -----------------------------------------------
@@ -1040,6 +1233,7 @@ export class ProjectSession {
         const entity = args[1] as Record<string, any>;
         const type = name === "reciveNewDoc" ? "doc" : "file";
         const parentPath = this.folderPathById(parentId);
+        if (this.entities.some((e) => e.id === entity._id)) return; // already registered by our own REST call
         this.entities.push({
           id: entity._id,
           name: entity.name,
@@ -1051,11 +1245,20 @@ export class ProjectSession {
         this.insertFolderIntoTree(args[0] as string, args[1] as Record<string, any>);
       } else if (name === "removeEntity") {
         const entityId = args[0] as string;
-        this.entities = this.entities.filter((e) => e.id !== entityId);
-        this.docs.delete(entityId);
+        // A removed folder arrives as ONE event for the whole subtree.
+        if (!this.applyFolderRemoval(entityId)) {
+          this.entities = this.entities.filter((e) => e.id !== entityId);
+          this.docs.delete(entityId);
+        }
       } else if (name === "reciveEntityRename") {
         const entityId = args[0] as string;
         const newName = args[1] as string;
+        const renamed = this.allFolders().find((f) => f.node._id === entityId);
+        if (renamed) {
+          renamed.node.name = newName;
+          this.repath(this.subtreeIds(renamed.node));
+          return;
+        }
         for (const e of this.entities) {
           if (e.id === entityId) {
             const parent = e.path.includes("/") ? e.path.replace(/\/[^/]*$/, "") : "";
@@ -1064,15 +1267,7 @@ export class ProjectSession {
           }
         }
       } else if (name === "reciveEntityMove") {
-        const entityId = args[0] as string;
-        const destFolderId = args[1] as string;
-        const parentPath = this.folderPathById(destFolderId);
-        for (const e of this.entities) {
-          if (e.id === entityId) {
-            e.folderId = destFolderId;
-            e.path = (parentPath ? parentPath + "/" : "") + e.name;
-          }
-        }
+        this.applyEntityMove(args[0] as string, args[1] as string);
       }
     } catch {
       /* unknown shape - ignore; existing docs keep working */

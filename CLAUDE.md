@@ -217,9 +217,9 @@ symbols); non-BMP/astral characters (emoji) are corrupted by Overleaf's own stor
 (echo args). `clientTracking.updatePosition` advertises the cursor;
 `clientTracking.getConnectedUsers` lists collaborators.
 
-**Tree mutations** (create/delete/rename) are HTTP: `POST /project/<id>/doc {name,
+**Tree mutations** (create/delete/rename/move) are HTTP: `POST /project/<id>/doc {name,
 parent_folder_id}`, `DELETE /project/<id>/{doc|file|folder}/<id>`, `POST .../<type>/<id>
-/rename` — all need the session cookie and the `ol-csrfToken` from the project HTML.
+/rename`, `POST .../<type>/<id>/move {folder_id}` (doc, file and folder; verified live) — all need the session cookie and the `ol-csrfToken` from the project HTML.
 
 **Uploading files** (images for `\includegraphics`) is HTTP: `POST /project/<id>/upload?folder_id=<id>`
 with `multipart/form-data` (`relativePath=null`, `name`, `type`, `qqfile`) + cookie + CSRF →
@@ -246,6 +246,19 @@ are attributed best-effort from the log's `(filename ... )` nesting. `ProjectSes
 returns `{status, success, errors, warnings, badBoxes, log, outputFiles, pdfUrl}`. Overleaf answers
 `too-recently-compiled` (no files, no log) to a compile that follows another too closely; `compile`
 waits and retries rather than reporting that as a clean build.
+
+## Folders & the local tree
+
+`ProjectSession` keeps two views of the file tree: `entities` (docs/files with full paths) and the
+`project.rootFolder` folder tree (only the folder structure is maintained). Structural changes reach
+both from the REST call *and* the realtime event, so every mutation is idempotent:
+`applyEntityMove` (doc/file/folder; a folder move re-paths everything inside it via `repath`),
+`applyFolderRemoval` (a deleted folder arrives as ONE `removeEntity` for the whole subtree, so the
+subtree is dropped locally) and registration of new docs (deduplicated by id - `createDocument` and
+`reciveNewDoc` used to add each new doc twice). Folders are resolved strictly by path/id
+(`resolveFolder`; a bare name only if unique), `moveEntity` refuses cycles and name collisions, and
+`deleteFolder` needs `recursive` for a non-empty folder (it reports the document/file/subfolder counts).
+Moving files does not rewrite `\input`/`\includegraphics` paths in the sources.
 
 ## Reliability & concurrency model (in `ProjectSession`)
 
@@ -297,10 +310,10 @@ state; instead:
   also `idempotentHint: false`, since each call kicks off a fresh build. The writes set
   `destructiveHint` explicitly (it would otherwise default to `true` whenever `readOnlyHint`
   is `false`): `true` for overwrite/remove tools (`replace_text`, `replace_range`,
-  `delete_range`, `delete_lines`, `set_document`, `delete_document`, `accept_tracked_changes`
+  `delete_range`, `delete_lines`, `set_document`, `delete_document`, `delete_folder`, `accept_tracked_changes`
   — an accepted suggestion can no longer be rejected — and `upload_file`, which replaces a
   same-named file), `false` for the purely additive ones (`insert_text`,
-  `append_text`, `create_document`, `create_folder`, `add_comment` — which only annotates, leaving the text
+  `append_text`, `create_document`, `create_folder`, `move`, `add_comment` — which only annotates, leaving the text
   unchanged — `resolve_comments`/`reopen_comments` (reversible, also `idempotentHint: true`) and `rename_document`, which changes a name, losing no content). The seven write
   tools that change document text also take an optional `trackChanges` to submit as a
   review-mode suggestion.
@@ -325,7 +338,7 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 `project(idOrName)` → `ProjectSession`. All document methods take a `project` (id or name) as
 the first argument and are `async`: `projectInfo`, `listDocuments`, `readDocument`, `getLines`,
 `documentVersion`, `search`, `insertAt`, `insert`, `append`, `deleteRange`, `replaceRange`,
-`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
+`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
 `uploadFile`, `createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
 exposes the same methods without the leading `project` argument. Every edit method takes an
 optional trailing `EditOptions` (`{trackChanges?}`) — set `trackChanges` to submit the edit as

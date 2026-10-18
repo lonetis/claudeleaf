@@ -259,6 +259,61 @@ describe.skipIf(!testProject)("integration", () => {
     }
   });
 
+  // -- folders --
+  it("creates, moves and deletes folders and documents (checked against a fresh connection)", async () => {
+    const A = "claudeleaf_vitest_dir_a";
+    const B = "claudeleaf_vitest_dir_b";
+    const DOC = "claudeleaf_vitest_move.tex";
+    const cleanup = async () => {
+      for (const d of (await client.listDocuments(project)).filter((d) => d.name === DOC)) {
+        await client.deleteDocument(project, d.path);
+      }
+      for (const f of (await client.listFolders(project)).filter((f) => f.path.startsWith("claudeleaf_vitest_dir") && !f.path.includes("/"))) {
+        await client.deleteFolder(project, f.path, true);
+      }
+    };
+    await cleanup();
+    const fresh = async () => {
+      const other = new OverleafClient(config);
+      try {
+        return {
+          docs: (await other.listDocuments(project)).map((d) => d.path),
+          folders: (await other.listFolders(project)).map((f) => f.path),
+        };
+      } finally {
+        other.close();
+      }
+    };
+    try {
+      await client.createFolder(project, A);
+      await client.createFolder(project, B);
+      await client.createDocument(project, DOC, A);
+      expect((await client.listDocuments(project)).map((d) => d.path)).toContain(`${A}/${DOC}`);
+
+      await client.moveEntity(project, `${A}/${DOC}`, B); // doc: folder -> folder
+      expect((await fresh()).docs).toContain(`${B}/${DOC}`);
+
+      await client.moveEntity(project, B, A); // folder into folder: the doc follows
+      let state = await fresh();
+      expect(state.folders).toEqual(expect.arrayContaining([A, `${A}/${B}`]));
+      expect(state.docs).toContain(`${A}/${B}/${DOC}`);
+      expect((await client.listDocuments(project)).map((d) => d.path)).toContain(`${A}/${B}/${DOC}`);
+
+      await expect(client.moveEntity(project, A, `${A}/${B}`)).rejects.toThrow(/into itself/);
+
+      await client.moveEntity(project, `${A}/${B}/${DOC}`, "/"); // out to the root
+      expect((await fresh()).docs).toContain(DOC);
+
+      await expect(client.deleteFolder(project, A)).rejects.toThrow(/not empty/); // still holds B
+      await client.deleteFolder(project, A, true);
+      state = await fresh();
+      expect(state.folders.filter((f) => f.startsWith(A))).toEqual([]);
+      expect(state.docs).toContain(DOC);
+    } finally {
+      await cleanup();
+    }
+  });
+
   // -- compile --
   it("compiles and returns status, log and output files", async () => {
     const r = await client.compile(project);

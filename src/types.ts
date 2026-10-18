@@ -10,6 +10,14 @@ export interface Entity {
   folderId?: string;
 }
 
+/** A folder of a project; the root folder is not listed (its path is ""). */
+export interface FolderInfo {
+  id: string;
+  name: string;
+  /** Full path from the project root, e.g. `figures/plots`. */
+  path: string;
+}
+
 export interface ProjectSummary {
   id: string;
   name: string;

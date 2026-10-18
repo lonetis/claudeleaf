@@ -82,6 +82,11 @@ export interface EditOptions {
    * before each edit to read fresh ranges.
    */
   overwriteTrackedChanges?: boolean;
+  /**
+   * Optimistic lock: refuse the edit with {@link EditConflictError} unless the document is
+   * still at this version.
+   */
+  expectedVersion?: number;
 }
 
 interface PendingEdit {
@@ -846,6 +851,12 @@ export class ProjectSession {
     throw lastError ?? new ClaudeleafError(`joinDoc failed for ${doc.path}`);
   }
 
+  /**
+   * Apply an edit. With `opts.expectedVersion` the edit is optimistic-locked: it is refused
+   * (nothing is sent) unless the document is still at that version, i.e. nobody - collaborator or
+   * this session - changed it since the caller read it. The check runs on every attempt, after the
+   * doc is (re)joined, so an edit retried across a reconnect cannot slip past a remote change.
+   */
   private submit(doc: Document, build: OpBuilder, opts: EditOptions = {}): Promise<Document> {
     return this.mutex(doc.id).runExclusive(async () => {
       let lastError: Error | undefined;
@@ -855,6 +866,12 @@ export class ProjectSession {
         let ranges: DocRanges | undefined;
         if (opts.overwriteTrackedChanges) await this.ensureJoined(doc);
         else ranges = await this.joinDoc(doc);
+        if (opts.expectedVersion !== undefined && doc.version !== opts.expectedVersion) {
+          throw new EditConflictError(
+            `${doc.path} is at version ${doc.version}, not the expected ${opts.expectedVersion}: it changed ` +
+              "since you read it. Re-read it (overleaf_read_document / overleaf_read_lines) and redo the edit.",
+          );
+        }
         const { op, cursor } = build(doc);
         if (op.length === 0) return doc;
         if (ranges) {

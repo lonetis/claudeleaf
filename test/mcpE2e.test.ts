@@ -77,7 +77,37 @@ describe.skipIf(!testProject)("mcp e2e", () => {
         name: "overleaf_read_document",
         arguments: { project, path: SCRATCH },
       });
-      expect(toolText(readBack as { content: unknown })).toContain("MCP-E2E-MARKER");
+      const read = JSON.parse(toolText(readBack as { content: unknown }));
+      expect(read.text).toContain("MCP-E2E-MARKER");
+      expect(typeof read.version).toBe("number");
+      expect(read.totalLines).toBeGreaterThan(0);
+
+      // optimistic locking: a stale version is refused (and nothing is written), the current one passes
+      const stale = await mcp.callTool({
+        name: "overleaf_append_text",
+        arguments: { project, path: SCRATCH, text: "STALE-WRITE\n", expectedVersion: read.version - 1 },
+      });
+      expect(stale.isError).toBe(true);
+      expect(toolText(stale as { content: unknown })).toMatch(/expected/);
+      const fresh = await mcp.callTool({
+        name: "overleaf_append_text",
+        arguments: { project, path: SCRATCH, text: "FRESH-WRITE\n", expectedVersion: read.version },
+      });
+      expect(fresh.isError).toBeFalsy();
+      const after = JSON.parse(toolText(fresh as { content: unknown }));
+      expect(after.version).toBeGreaterThan(read.version);
+      const final = JSON.parse(
+        toolText(await mcp.callTool({ name: "overleaf_read_document", arguments: { project, path: SCRATCH } }) as { content: unknown }),
+      );
+      expect(final.text).toContain("FRESH-WRITE");
+      expect(final.text).not.toContain("STALE-WRITE");
+
+      // line-range reading and the outline
+      const lines = JSON.parse(
+        toolText(await mcp.callTool({ name: "overleaf_read_lines", arguments: { project, path: SCRATCH, startLine: 0, endLine: 0 } }) as { content: unknown }),
+      );
+      expect(lines.endLine).toBe(0);
+      expect(lines.totalLines).toBe(final.totalLines);
 
       const compiled = await mcp.callTool({ name: "overleaf_compile", arguments: { project } });
       const compileText = toolText(compiled as { content: unknown });

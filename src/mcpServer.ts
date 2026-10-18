@@ -23,6 +23,17 @@ function getClient(): OverleafClient {
   return client;
 }
 
+/** Optimistic lock shared by every write tool. */
+const expectedVersion = z
+  .number()
+  .int()
+  .optional()
+  .describe(
+    "Version of the document you last read (from overleaf_read_document, overleaf_read_lines or a previous " +
+      "edit's result). If the document changed since - e.g. a collaborator edited it - the edit is refused " +
+      "with a conflict instead of overwriting their work. Omit to edit unconditionally.",
+  );
+
 function result(value: unknown) {
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
   return { content: [{ type: "text" as const, text }] };
@@ -90,11 +101,16 @@ export function createServer(): McpServer {
   server.registerTool(
     "overleaf_read_document",
     {
-      description: "Read the full text of a document, identified by its path (e.g. 'main.tex') or id.",
+      description:
+        "Read the full text of a document, identified by its path (e.g. 'main.tex') or id. Returns " +
+        "{path, version, totalLines, text}; pass `version` as expectedVersion to later edits to detect concurrent changes.",
       inputSchema: { project: z.string(), path: z.string() },
       annotations: { readOnlyHint: true },
     },
-    async ({ project, path }) => result(await getClient().readDocument(project, path)),
+    async ({ project, path }) => {
+      const r = await getClient().readLines(project, path, 0);
+      return result({ path: r.path, version: r.version, totalLines: r.totalLines, text: r.text });
+    },
   );
 
   server.registerTool(
@@ -141,11 +157,11 @@ export function createServer(): McpServer {
     "overleaf_insert_text",
     {
       description: "Insert text at a 0-based line and column. Collaborators see the edit live.",
-      inputSchema: { project: z.string(), path: z.string(), line: z.number().int(), column: z.number().int(), text: z.string(), trackChanges, overwriteTrackedChanges },
+      inputSchema: { project: z.string(), path: z.string(), line: z.number().int(), column: z.number().int(), text: z.string(), trackChanges, overwriteTrackedChanges, expectedVersion },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    async ({ project, path, line, column, text, trackChanges, overwriteTrackedChanges }) => {
-      const doc = await getClient().insert(project, path, line, column, text, { trackChanges, overwriteTrackedChanges });
+    async ({ project, path, line, column, text, trackChanges, overwriteTrackedChanges, expectedVersion }) => {
+      const doc = await getClient().insert(project, path, line, column, text, { trackChanges, overwriteTrackedChanges, expectedVersion });
       return result({ ok: true, path: doc.path, version: doc.version, length: doc.length });
     },
   );
@@ -154,11 +170,11 @@ export function createServer(): McpServer {
     "overleaf_append_text",
     {
       description: "Append text to the end of a document (a newline is added if needed).",
-      inputSchema: { project: z.string(), path: z.string(), text: z.string(), trackChanges, overwriteTrackedChanges },
+      inputSchema: { project: z.string(), path: z.string(), text: z.string(), trackChanges, overwriteTrackedChanges, expectedVersion },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    async ({ project, path, text, trackChanges, overwriteTrackedChanges }) => {
-      const doc = await getClient().append(project, path, text, { trackChanges, overwriteTrackedChanges });
+    async ({ project, path, text, trackChanges, overwriteTrackedChanges, expectedVersion }) => {
+      const doc = await getClient().append(project, path, text, { trackChanges, overwriteTrackedChanges, expectedVersion });
       return result({ ok: true, path: doc.path, version: doc.version, length: doc.length });
     },
   );
@@ -167,12 +183,13 @@ export function createServer(): McpServer {
     "overleaf_replace_text",
     {
       description: "Replace literal occurrences of `old` with `new`. count=0 replaces all.",
-      inputSchema: { project: z.string(), path: z.string(), old: z.string(), new: z.string(), count: z.number().int().optional(), trackChanges, overwriteTrackedChanges },
+      inputSchema: { project: z.string(), path: z.string(), old: z.string(), new: z.string(), count: z.number().int().optional(), trackChanges, overwriteTrackedChanges, expectedVersion },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
-    async ({ project, path, old, new: newStr, count, trackChanges, overwriteTrackedChanges }) => {
-      const n = await getClient().replaceText(project, path, old, newStr, count ?? 0, { trackChanges, overwriteTrackedChanges });
-      return result({ ok: true, path, replaced: n });
+    async ({ project, path, old, new: newStr, count, trackChanges, overwriteTrackedChanges, expectedVersion }) => {
+      const n = await getClient().replaceText(project, path, old, newStr, count ?? 0, { trackChanges, overwriteTrackedChanges, expectedVersion });
+      const version = await getClient().documentVersion(project, path);
+      return result({ ok: true, path, replaced: n, version });
     },
   );
 
@@ -180,11 +197,11 @@ export function createServer(): McpServer {
     "overleaf_replace_range",
     {
       description: "Replace the text between character offsets [start, end) with `text`.",
-      inputSchema: { project: z.string(), path: z.string(), start: z.number().int(), end: z.number().int(), text: z.string(), trackChanges, overwriteTrackedChanges },
+      inputSchema: { project: z.string(), path: z.string(), start: z.number().int(), end: z.number().int(), text: z.string(), trackChanges, overwriteTrackedChanges, expectedVersion },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
-    async ({ project, path, start, end, text, trackChanges, overwriteTrackedChanges }) => {
-      const doc = await getClient().replaceRange(project, path, start, end, text, { trackChanges, overwriteTrackedChanges });
+    async ({ project, path, start, end, text, trackChanges, overwriteTrackedChanges, expectedVersion }) => {
+      const doc = await getClient().replaceRange(project, path, start, end, text, { trackChanges, overwriteTrackedChanges, expectedVersion });
       return result({ ok: true, path: doc.path, version: doc.version, length: doc.length });
     },
   );
@@ -193,11 +210,11 @@ export function createServer(): McpServer {
     "overleaf_delete_range",
     {
       description: "Delete the text between character offsets [start, end).",
-      inputSchema: { project: z.string(), path: z.string(), start: z.number().int(), end: z.number().int(), trackChanges, overwriteTrackedChanges },
+      inputSchema: { project: z.string(), path: z.string(), start: z.number().int(), end: z.number().int(), trackChanges, overwriteTrackedChanges, expectedVersion },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
-    async ({ project, path, start, end, trackChanges, overwriteTrackedChanges }) => {
-      const doc = await getClient().deleteRange(project, path, start, end, { trackChanges, overwriteTrackedChanges });
+    async ({ project, path, start, end, trackChanges, overwriteTrackedChanges, expectedVersion }) => {
+      const doc = await getClient().deleteRange(project, path, start, end, { trackChanges, overwriteTrackedChanges, expectedVersion });
       return result({ ok: true, path: doc.path, version: doc.version, length: doc.length });
     },
   );
@@ -206,11 +223,11 @@ export function createServer(): McpServer {
     "overleaf_delete_lines",
     {
       description: "Delete 0-based lines startLine..endLine (inclusive).",
-      inputSchema: { project: z.string(), path: z.string(), startLine: z.number().int(), endLine: z.number().int(), trackChanges, overwriteTrackedChanges },
+      inputSchema: { project: z.string(), path: z.string(), startLine: z.number().int(), endLine: z.number().int(), trackChanges, overwriteTrackedChanges, expectedVersion },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
-    async ({ project, path, startLine, endLine, trackChanges, overwriteTrackedChanges }) => {
-      const doc = await getClient().deleteLines(project, path, startLine, endLine, { trackChanges, overwriteTrackedChanges });
+    async ({ project, path, startLine, endLine, trackChanges, overwriteTrackedChanges, expectedVersion }) => {
+      const doc = await getClient().deleteLines(project, path, startLine, endLine, { trackChanges, overwriteTrackedChanges, expectedVersion });
       return result({ ok: true, path: doc.path, version: doc.version, length: doc.length });
     },
   );
@@ -219,11 +236,11 @@ export function createServer(): McpServer {
     "overleaf_set_document",
     {
       description: "Replace a document's entire contents with `content` (sent as a minimal diff).",
-      inputSchema: { project: z.string(), path: z.string(), content: z.string(), trackChanges, overwriteTrackedChanges },
+      inputSchema: { project: z.string(), path: z.string(), content: z.string(), trackChanges, overwriteTrackedChanges, expectedVersion },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
-    async ({ project, path, content, trackChanges, overwriteTrackedChanges }) => {
-      const doc = await getClient().setText(project, path, content, { trackChanges, overwriteTrackedChanges });
+    async ({ project, path, content, trackChanges, overwriteTrackedChanges, expectedVersion }) => {
+      const doc = await getClient().setText(project, path, content, { trackChanges, overwriteTrackedChanges, expectedVersion });
       return result({ ok: true, path: doc.path, version: doc.version, length: doc.length });
     },
   );

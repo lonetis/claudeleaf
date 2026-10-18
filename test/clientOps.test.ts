@@ -729,3 +729,50 @@ describe("compile", () => {
     await expect(session.compile()).rejects.toThrow(/rate-limited/);
   });
 });
+
+describe("optimistic concurrency (expectedVersion)", () => {
+  it("applies the edit when the document is still at the expected version", async () => {
+    const { session, fake } = makeSession("hello", 5);
+    const doc = await session.append("main.tex", "x", { expectedVersion: 5 });
+    expect(doc.version).toBe(6);
+    expect(fake.text).toBe("hello\nx");
+  });
+
+  it("refuses a stale edit without sending anything", async () => {
+    const { session, fake } = makeSession("hello", 5);
+    await expect(session.append("main.tex", "x", { expectedVersion: 4 })).rejects.toBeInstanceOf(EditConflictError);
+    expect(fake.applies).toBe(0);
+    expect(fake.text).toBe("hello");
+  });
+
+  it("names the current and expected versions in the error", async () => {
+    const { session } = makeSession("hello", 5);
+    await expect(session.setText("main.tex", "new", { expectedVersion: 2 })).rejects.toThrow(/version 5.*expected 2/);
+  });
+
+  it("lets edits chain on the version each one returns, and rejects a stale one afterwards", async () => {
+    const { session, fake } = makeSession("a", 0);
+    // The returned Document is the live mirror (mutated by later edits), so capture the number.
+    const v1 = (await session.insertAt("main.tex", 1, "b", { expectedVersion: 0 })).version;
+    const v2 = (await session.insertAt("main.tex", 2, "c", { expectedVersion: v1 })).version;
+    expect([v1, v2]).toEqual([1, 2]);
+    await expect(session.insertAt("main.tex", 0, "z", { expectedVersion: v1 })).rejects.toBeInstanceOf(EditConflictError);
+    expect(fake.text).toBe("abc");
+  });
+
+  it("checks every write operation", async () => {
+    const { session } = makeSession("abc\ndef", 3);
+    const opts = { expectedVersion: 0 };
+    await expect(session.insert("main.tex", 0, 0, "x", opts)).rejects.toBeInstanceOf(EditConflictError);
+    await expect(session.deleteRange("main.tex", 0, 1, opts)).rejects.toBeInstanceOf(EditConflictError);
+    await expect(session.replaceRange("main.tex", 0, 1, "x", opts)).rejects.toBeInstanceOf(EditConflictError);
+    await expect(session.replaceText("main.tex", "a", "b", 0, opts)).rejects.toBeInstanceOf(EditConflictError);
+    await expect(session.deleteLines("main.tex", 0, 0, opts)).rejects.toBeInstanceOf(EditConflictError);
+  });
+
+  it("edits unconditionally when expectedVersion is omitted", async () => {
+    const { session } = makeSession("hello", 9);
+    await session.append("main.tex", "x");
+    expect(await session.readDocument("main.tex")).toBe("hello\nx");
+  });
+});

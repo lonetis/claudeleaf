@@ -268,6 +268,14 @@ state; instead:
 - **At-most-once on drops.** A frame never transmitted throws `NotTransmittedError` (safe to
   re-join + rebuild + resend). A frame that was sent but whose confirmation is lost/dropped is
   ambiguous: re-sync and throw `EditConflictError` rather than risk a duplicate.
+- **Optimistic locking (`expectedVersion`).** Every write takes an optional `expectedVersion`
+  (last argument in the SDK, an input field on the MCP tools). `submit` compares it with the
+  document's ShareJS version after the doc is (re)joined and, on mismatch, throws
+  `EditConflictError` *before sending anything* - so an agent can read (`overleaf_read_document` /
+  `overleaf_read_lines` return `version`), edit, and be refused if a collaborator touched the file
+  in between. Each write returns the new `version` to chain the next edit on. `overleaf_replace_text`
+  reads the version right after the edit (not atomic with it, so a racing remote op can only make the
+  next locked edit conflict, never slip through). Omitted = unconditional, as before.
 - **Single-flight reconnect** prevents overlapping reconnect loops; `RealtimeConnection`
   re-runs the handshake (refreshing auth) and invokes `onReconnect` to re-join open docs.
 
@@ -334,6 +342,7 @@ each takes `project`) wrap the most common
 operations — a curated subset of the SDK (e.g. `getLines`, `documentVersion`, `insertAt`,
 `setCursor`, `resync` have no dedicated tool); `overleaf_compile` triggers a
 recompile and returns the status + parsed errors/warnings/bad boxes (and the raw log on request).
+`overleaf_read_document` returns `{path, version, totalLines, text}` (JSON, not bare text).
 `overleaf_read_lines` reads a 0-based inclusive line range (with version and total line count) and
 `overleaf_outline` lists `\section`-style headings with the line range of each section (`src/outline.ts`).
 

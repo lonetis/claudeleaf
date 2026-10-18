@@ -1023,3 +1023,87 @@ describe("upload and download", () => {
     await expect(session.downloadFile("missing.png")).rejects.toBeInstanceOf(DocumentNotFoundError);
   });
 });
+
+describe("project search", () => {
+  const DOCS: Record<string, string> = {
+    "main.tex": "\\section{Intro}\nWe study cats.\nCats are great.\n",
+    "chapters/a.tex": "Dogs and cats.\nNothing here.\n",
+    "refs.bib": "@article{cat1, title={Cats}}\n",
+    "z.tex": "no match\n",
+  };
+
+  function setup(overrides: Record<string, string | Error> = {}) {
+    const { session } = makeSession("x");
+    const s = session as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    s.entities = [
+      ...Object.keys(DOCS).map((p, i) => ({ id: `d${i}`, name: p.split("/").pop(), path: p, type: "doc", folderId: "root" })),
+      { id: "img", name: "logo.png", path: "logo.png", type: "file", folderId: "root" },
+    ];
+    const reads: string[] = [];
+    s.readDocument = async (p: string) => {
+      reads.push(p);
+      const v = overrides[p] ?? DOCS[p];
+      if (v instanceof Error) throw v;
+      return v;
+    };
+    return { session, reads };
+  }
+
+  it("finds matches across documents in path order, with 0-based positions", async () => {
+    const { session, reads } = setup();
+    const r = await session.searchProject("cats", { caseSensitive: false });
+    expect(r.files.map((f) => f.path)).toEqual(["chapters/a.tex", "main.tex", "refs.bib"]);
+    expect(r.totalMatches).toBe(4);
+    expect(r.filesSearched).toBe(4);
+    expect(r.files[1].matches.map((m) => [m.line, m.column, m.text])).toEqual([
+      [1, 9, "We study cats."],
+      [2, 0, "Cats are great."],
+    ]);
+    expect(reads).not.toContain("logo.png"); // binary files are never read
+  });
+
+  it("restricts the files with a glob, before reading them", async () => {
+    const { session, reads } = setup();
+    const r = await session.searchProject("cats", { glob: "*.tex" });
+    expect(r.files.map((f) => f.path)).toEqual(["chapters/a.tex", "main.tex"]);
+    expect(reads).not.toContain("refs.bib");
+  });
+
+  it("adds context lines around a match", async () => {
+    const { session } = setup();
+    const r = await session.searchProject("study", { context: 1 });
+    expect(r.files[0].matches[0]).toMatchObject({ before: ["\\section{Intro}"], after: ["Cats are great."] });
+  });
+
+  it("stops at maxMatches and says so", async () => {
+    const { session } = setup();
+    const r = await session.searchProject("cats", { caseSensitive: false, maxMatches: 2 });
+    expect(r.totalMatches).toBe(2);
+    expect(r.truncated).toBe(true);
+    const all = await session.searchProject("cats", { caseSensitive: false, maxMatches: 4 });
+    expect(all.truncated).toBe(false);
+  });
+
+  it("supports regexes and rejects a bad one before reading anything", async () => {
+    const { session, reads } = setup();
+    expect((await session.searchProject("^\\\\section", { regex: true })).files.map((f) => f.path)).toEqual(["main.tex"]);
+    reads.length = 0;
+    await expect(session.searchProject("(", { regex: true })).rejects.toBeInstanceOf(EditError);
+    expect(reads).toEqual([]);
+  });
+
+  it("reports unreadable documents instead of failing the whole search", async () => {
+    const { session } = setup({ "z.tex": new Error("gone") });
+    const r = await session.searchProject("cats", { caseSensitive: false });
+    expect(r.errors).toEqual([{ path: "z.tex", error: "gone" }]);
+    expect(r.filesSearched).toBe(3);
+    expect(r.totalMatches).toBe(4);
+  });
+
+  it("single-document search gains regex and case options and the match length", async () => {
+    const { session } = makeSession("Foo foo");
+    expect((await session.search("main.tex", "foo")).map((h) => h.offset)).toEqual([4]);
+    expect((await session.search("main.tex", "foo", { caseSensitive: false })).map((h) => h.offset)).toEqual([0, 4]);
+    expect((await session.search("main.tex", "o+", { regex: true }))[0]).toEqual({ offset: 1, line: 0, column: 1, length: 2 });
+  });
+});

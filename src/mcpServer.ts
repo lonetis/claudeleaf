@@ -166,11 +166,44 @@ export function createServer(): McpServer {
   server.registerTool(
     "overleaf_search",
     {
-      description: "Find every occurrence of a literal string in a document. Returns offset/line/column.",
-      inputSchema: { project: z.string(), path: z.string(), query: z.string() },
+      description:
+        "Find every occurrence of a string in ONE document (a literal by default, or a JavaScript regex with " +
+        "regex=true; caseSensitive defaults to true). Returns offset/line/column (0-based) and length. To search " +
+        "the whole project use overleaf_search_project.",
+      inputSchema: {
+        project: z.string(),
+        path: z.string(),
+        query: z.string(),
+        regex: z.boolean().optional(),
+        caseSensitive: z.boolean().optional(),
+      },
       annotations: { readOnlyHint: true },
     },
-    async ({ project, path, query }) => result(await getClient().search(project, path, query)),
+    async ({ project, path, query, regex, caseSensitive }) =>
+      result(await getClient().search(project, path, query, { regex, caseSensitive })),
+  );
+
+  server.registerTool(
+    "overleaf_search_project",
+    {
+      description:
+        "Search every document of a project for a string (literal by default, or a JavaScript regex with " +
+        "regex=true; caseSensitive defaults to true; regexes match within lines). `glob` restricts the files, e.g. " +
+        "'*.tex', '*.bib' or 'chapters/**'. `context` adds 0-5 lines around each match; at most maxMatches (default " +
+        "100, max 1000) matches are returned, with truncated=true if more exist. Matches carry 0-based line/column, " +
+        "so they can be fed to overleaf_read_lines. Reads the live text, so a just-made edit is found.",
+      inputSchema: {
+        project: z.string(),
+        query: z.string(),
+        regex: z.boolean().optional(),
+        caseSensitive: z.boolean().optional(),
+        glob: z.string().optional(),
+        context: z.number().int().min(0).max(5).optional(),
+        maxMatches: z.number().int().min(1).max(1000).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project, query, ...opts }) => result(await getClient().searchProject(project, query, opts)),
   );
 
   server.registerTool(

@@ -126,6 +126,16 @@ describe.skipIf(!testProject)("mcp e2e", () => {
         await client.deleteDocument(project, UP).catch(() => undefined);
       }
 
+      // project-wide search
+      const found = JSON.parse(toolText(await mcp.callTool({
+        name: "overleaf_search_project",
+        arguments: { project, query: "FRESH-WRITE", glob: "*.tex" },
+      }) as { content: unknown }));
+      expect(found.files.map((f: { path: string }) => f.path)).toContain(SCRATCH);
+      expect(found.totalMatches).toBeGreaterThan(0);
+      const badRegex = await mcp.callTool({ name: "overleaf_search_project", arguments: { project, query: "(", regex: true } });
+      expect(badRegex.isError).toBe(true);
+
       // line-range reading and the outline
       const lines = JSON.parse(
         toolText(await mcp.callTool({ name: "overleaf_read_lines", arguments: { project, path: SCRATCH, startLine: 0, endLine: 0 } }) as { content: unknown }),

@@ -314,6 +314,43 @@ describe.skipIf(!testProject)("integration", () => {
     }
   });
 
+  // -- project search --
+  it("searches the whole project, including an edit made a moment ago", async () => {
+    const A = "claudeleaf_vitest_s1.tex";
+    const B = "claudeleaf_vitest_s2.bib";
+    const cleanup = async () => {
+      for (const d of (await client.listDocuments(project)).filter((d) => d.name === A || d.name === B)) {
+        await client.deleteDocument(project, d.path);
+      }
+    };
+    await cleanup();
+    try {
+      await client.createDocument(project, A);
+      await client.createDocument(project, B);
+      await client.setText(project, A, "alpha\nNEEDLE-one here\nomega\n");
+      await client.setText(project, B, "@misc{needle-two}\n");
+
+      const lit = await client.searchProject(project, "NEEDLE-one");
+      expect(lit.files.map((f) => f.path)).toEqual([A]); // found right after the edit
+      expect(lit.files[0].matches[0]).toMatchObject({ line: 1, column: 0, length: 10, text: "NEEDLE-one here" });
+
+      const rx = await client.searchProject(project, "needle-\\w+", { regex: true, caseSensitive: false });
+      expect(rx.files.map((f) => f.path).sort()).toEqual([A, B]);
+      expect(rx.totalMatches).toBe(2);
+
+      const onlyBib = await client.searchProject(project, "needle", { caseSensitive: false, glob: "*.bib" });
+      expect(onlyBib.files.map((f) => f.path)).toEqual([B]);
+
+      const ctx = await client.searchProject(project, "NEEDLE-one", { glob: "*.tex", context: 1 });
+      expect(ctx.files[0].matches[0]).toMatchObject({ before: ["alpha"], after: ["omega"] });
+
+      expect((await client.searchProject(project, "no-such-token-xyz")).totalMatches).toBe(0);
+      expect((await client.search(project, A, "needle", { caseSensitive: false }))[0]).toMatchObject({ line: 1, column: 0, length: 6 });
+    } finally {
+      await cleanup();
+    }
+  });
+
   // -- files of any type --
   it("uploads and downloads text and binary files byte for byte (checked against a fresh connection)", async () => {
     const names = ["claudeleaf_vitest_up.txt", "claudeleaf_vitest_up.png", "claudeleaf_vitest_up.bin"];

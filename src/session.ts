@@ -46,12 +46,17 @@ import type {
   Entity,
   OutputFile,
   ProjectInfo,
+  FileMatches,
   FolderInfo,
+  ProjectSearchOptions,
+  ProjectSearchResult,
+  SearchMatch,
   TrackedChange,
 } from "./types.js";
 import { COMPILERS } from "./types.js";
+import { findMatches, globMatcher, lineStarts, locate, snippet, type MatchOptions } from "./searchText.js";
 import { findConflicts, foreignChanges, parseChanges, type ParsedChange } from "./trackedChanges.js";
-import { Deferred, Mutex, sleep } from "./util.js";
+import { Deferred, Mutex, mapLimit, sleep } from "./util.js";
 
 const TREE_EVENTS = new Set([
   "reciveNewDoc",
@@ -234,19 +239,77 @@ export class ProjectSession {
     return outline((await this.openDoc(path)).lines);
   }
 
-  async search(path: string, query: string): Promise<{ offset: number; line: number; column: number }[]> {
+  async search(
+    path: string,
+    query: string,
+    opts: MatchOptions = {},
+  ): Promise<{ offset: number; line: number; column: number; length: number }[]> {
     if (!query) throw new EditError("'query' must be a non-empty string");
     const doc = await this.openDoc(path);
-    const out: { offset: number; line: number; column: number }[] = [];
-    let start = 0;
-    for (;;) {
-      const idx = doc.text.indexOf(query, start);
-      if (idx === -1) break;
-      const [line, column] = doc.offsetToRowcol(idx);
-      out.push({ offset: idx, line, column });
-      start = idx + Math.max(1, query.length);
+    const starts = lineStarts(doc.text);
+    return findMatches(doc.text, query, opts).map((m) => {
+      const [line, column] = locate(starts, m.index);
+      return { offset: m.index, line, column, length: m.length };
+    });
+  }
+
+  /**
+   * Search every document of the project (or those matching `glob`). Documents are read through
+   * the realtime channel, so the text is current - including edits made a moment ago - and no
+   * binary files (images, PDFs) are downloaded. Matching is per document, in path order.
+   */
+  async searchProject(query: string, opts: ProjectSearchOptions = {}): Promise<ProjectSearchResult> {
+    const context = Math.min(Math.max(Math.trunc(opts.context ?? 0), 0), 5);
+    const maxMatches = Math.min(Math.max(Math.trunc(opts.maxMatches ?? 100), 1), 1000);
+    findMatches("", query, opts); // validate the query / regex before reading anything
+    const inScope = opts.glob ? globMatcher(opts.glob) : () => true;
+    const docs = this.entities
+      .filter((e) => e.type === "doc" && inScope(e.path))
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    const errors: { path: string; error: string }[] = [];
+    const texts = await mapLimit(docs, 6, async (e) => {
+      try {
+        return { path: e.path, text: await this.readDocument(e.path) };
+      } catch (err) {
+        errors.push({ path: e.path, error: String(err instanceof Error ? err.message : err) });
+        return null;
+      }
+    });
+
+    const files: FileMatches[] = [];
+    let total = 0;
+    let truncated = false;
+    let searched = 0;
+    for (const t of texts) {
+      if (!t) continue;
+      searched++;
+      if (total >= maxMatches) {
+        if (findMatches(t.text, query, opts, 1).length) truncated = true;
+        continue;
+      }
+      const found = findMatches(t.text, query, opts, maxMatches - total + 1);
+      if (found.length === 0) continue;
+      const lines = t.text.split("\n");
+      const starts = lineStarts(t.text);
+      const matches: SearchMatch[] = [];
+      for (const m of found) {
+        if (total >= maxMatches) {
+          truncated = true;
+          break;
+        }
+        const [line, column] = locate(starts, m.index);
+        const match: SearchMatch = { line, column, length: m.length, text: snippet(lines[line], column, m.length) };
+        if (context > 0) {
+          match.before = lines.slice(Math.max(0, line - context), line).map((l) => snippet(l, 0, 0));
+          match.after = lines.slice(line + 1, line + 1 + context).map((l) => snippet(l, 0, 0));
+        }
+        matches.push(match);
+        total++;
+      }
+      files.push({ path: t.path, matches });
     }
-    return out;
+    return { query, files, totalMatches: total, filesSearched: searched, truncated, errors };
   }
 
   // -- editing ----------------------------------------------------------

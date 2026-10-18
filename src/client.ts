@@ -18,6 +18,7 @@ import type { Document } from "./document.js";
 import { ProjectNotFoundError } from "./errors.js";
 import { listProjects as restListProjects } from "./rest.js";
 import { ProjectSession, type EditOptions } from "./session.js";
+import type { MatchOptions } from "./searchText.js";
 import type {
   Comment,
   CompileOptions,
@@ -26,6 +27,8 @@ import type {
   Cookies,
   Entity,
   FolderInfo,
+  ProjectSearchOptions,
+  ProjectSearchResult,
   ProjectInfo,
   ProjectSummary,
   TrackedChange,
@@ -178,8 +181,12 @@ export class OverleafClient {
     return (await this.project(project)).outline(path);
   }
 
-  async search(project: string, path: string, query: string) {
-    return (await this.project(project)).search(path, query);
+  async search(project: string, path: string, query: string, opts?: MatchOptions) {
+    return (await this.project(project)).search(path, query, opts);
+  }
+
+  async searchProject(project: string, query: string, opts?: ProjectSearchOptions): Promise<ProjectSearchResult> {
+    return (await this.project(project)).searchProject(query, opts);
   }
 
   // -- editing ----------------------------------------------------------

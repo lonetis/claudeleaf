@@ -18,6 +18,46 @@ export interface FolderInfo {
   path: string;
 }
 
+export interface SearchMatch {
+  /** 0-based line and column of the match start (like the edit tools). */
+  line: number;
+  column: number;
+  length: number;
+  /** The matching line (shortened around the match when very long). */
+  text: string;
+  /** Lines before / after, when `context` was requested. */
+  before?: string[];
+  after?: string[];
+}
+
+export interface FileMatches {
+  path: string;
+  matches: SearchMatch[];
+}
+
+export interface ProjectSearchOptions {
+  regex?: boolean;
+  caseSensitive?: boolean;
+  /** Restrict to paths matching a glob (`*.tex`, `chapters/**`). */
+  glob?: string;
+  /** Lines of context around each match (0-5, default 0). */
+  context?: number;
+  /** Stop after this many matches overall (1-1000, default 100). */
+  maxMatches?: number;
+}
+
+export interface ProjectSearchResult {
+  query: string;
+  files: FileMatches[];
+  totalMatches: number;
+  /** Documents that were read and searched. */
+  filesSearched: number;
+  /** True if `maxMatches` cut the results short. */
+  truncated: boolean;
+  /** Documents that could not be read. */
+  errors: { path: string; error: string }[];
+}
+
 export interface ProjectSummary {
   id: string;
   name: string;

@@ -258,6 +258,16 @@ download dir, no overwrite without `overwrite`). `overleaf_render_pdf` rasterise
 `src/render.ts` (`mupdf`, WASM, an *optional* dependency imported lazily - a clear error if absent)
 and returns them as MCP `image` content so the agent can inspect layout; at most 6 pages per call.
 
+## Searching
+
+`overleaf_search` searches one document; `overleaf_search_project` searches all of them (optionally
+`glob`-scoped, with `context` lines and a `maxMatches` cap that sets `truncated`). Both use `searchText.ts`
+(pure): literal by default or a JS regex (`regex`, matching within lines via the `m` flag), `caseSensitive`
+default true, non-overlapping, empty regex matches skipped. Project search reads each doc **through the
+realtime channel** (`readDocument`, 6 in flight via `util.mapLimit`) rather than downloading the zip: the
+text is current - an edit made a moment ago is found - and images/PDFs are never fetched. Positions are
+0-based, like the edit and `read_lines` tools. Unreadable docs are listed in `errors`, not fatal.
+
 ## Uploading and downloading files
 
 `POST /project/<id>/upload?folder_id=<id>` (multipart: `relativePath="null"`, `name`, `type`, `qqfile`;
@@ -326,7 +336,7 @@ state; instead:
 - **MCP server stays minimal** — every tool is a one-line wrapper; the server stays alive
   until the client disconnects (stdin close), then exits. Each tool carries MCP
   `annotations`. `readOnlyHint` is `true` for the reads (`list_projects`, `project_info`,
-  `list_documents`, `read_document`, `read_lines`, `outline`, `search`, `connected_users`, `list_comments`,
+  `list_documents`, `read_document`, `read_lines`, `outline`, `search`, `search_project`, `connected_users`, `list_comments`,
   `list_tracked_changes`, `compile`)
   and `false` for the writes. `compile` is read-only (it never mutates project content) but
   also `idempotentHint: false`, since each call kicks off a fresh build. The writes set
@@ -362,7 +372,7 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 `project(idOrName)` → `ProjectSession`. All document methods take a `project` (id or name) as
 the first argument and are `async`: `projectInfo`, `listDocuments`, `readDocument`, `getLines`,
 `documentVersion`, `search`, `insertAt`, `insert`, `append`, `deleteRange`, `replaceRange`,
-`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `uploadFile`, `downloadFile`, `downloadProjectZip`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
+`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `uploadFile`, `downloadFile`, `downloadProjectZip`, `searchProject`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
 `createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
 exposes the same methods without the leading `project` argument. Every edit method takes an
 optional trailing `EditOptions` (`{trackChanges?}`) — set `trackChanges` to submit the edit as

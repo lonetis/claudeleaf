@@ -291,6 +291,18 @@ export class OverleafClient {
     return (await this.project(project)).fetchBuildOutput(fileName, opts);
   }
 
+  async uploadFile(project: string, name: string, data: Uint8Array, folder?: string, overwrite = false, mimeType?: string) {
+    return (await this.project(project)).uploadFile(name, data, folder, overwrite, mimeType);
+  }
+
+  async downloadFile(project: string, path: string) {
+    return (await this.project(project)).downloadFile(path);
+  }
+
+  async downloadProjectZip(project: string): Promise<Buffer> {
+    return (await this.project(project)).downloadProjectZip();
+  }
+
   async moveEntity(project: string, path: string, destFolder?: string) {
     return (await this.project(project)).moveEntity(path, destFolder);
   }

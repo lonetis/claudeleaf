@@ -107,6 +107,25 @@ describe.skipIf(!testProject)("mcp e2e", () => {
       expect(final.text).toContain("FRESH-WRITE");
       expect(final.text).not.toContain("STALE-WRITE");
 
+      // uploading (base64 and a local file), downloading, overwrite protection
+      const up = async (args: Record<string, unknown>) => mcp.callTool({ name: "overleaf_upload_file", arguments: { project, ...args } });
+      const UP = "claudeleaf_mcp_vitest_up.bin";
+      const localSrc = path.join(downloadDir, "local-source.bin");
+      await fs.writeFile(localSrc, Buffer.from([5, 4, 3, 2, 1]));
+      try {
+        const viaB64 = JSON.parse(toolText(await up({ name: UP, contentBase64: Buffer.from([1, 2, 3]).toString("base64") }) as { content: unknown }));
+        expect([viaB64.ok, viaB64.type, viaB64.bytes]).toEqual([true, "file", 3]);
+        expect((await up({ name: UP, contentBase64: "AQ==" })).isError).toBe(true); // exists, no overwrite
+        expect((await up({ localPath: localSrc, name: UP, overwrite: true })).isError).toBeFalsy();
+        expect((await up({ name: UP })).isError).toBe(true); // neither source given
+        const dl = JSON.parse(toolText(await mcp.callTool({ name: "overleaf_download_file", arguments: { project, path: UP, saveAs: "e2e/up.bin" } }) as { content: unknown }));
+        expect([...(await fs.readFile(dl.path))]).toEqual([5, 4, 3, 2, 1]);
+        const zip = JSON.parse(toolText(await mcp.callTool({ name: "overleaf_download_project", arguments: { project, saveAs: "e2e/p.zip" } }) as { content: unknown }));
+        expect((await fs.readFile(zip.path)).subarray(0, 2).toString()).toBe("PK");
+      } finally {
+        await client.deleteDocument(project, UP).catch(() => undefined);
+      }
+
       // line-range reading and the outline
       const lines = JSON.parse(
         toolText(await mcp.callTool({ name: "overleaf_read_lines", arguments: { project, path: SCRATCH, startLine: 0, endLine: 0 } }) as { content: unknown }),

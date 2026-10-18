@@ -227,6 +227,59 @@ export class RestClient {
     await this.request("DELETE", `/project/${this.projectId}/${type}/${entityId}`);
   }
 
+  /**
+   * Upload a file (any type) into `folderId`. Overleaf stores text it can edit as a document and
+   * everything else as a binary file, and an existing entry with the same name is REPLACED, so
+   * callers must check for clashes first. Multipart, hence not routed through `request()`.
+   */
+  async upload(
+    folderId: string,
+    name: string,
+    data: Uint8Array,
+    mimeType = "application/octet-stream",
+  ): Promise<{ success?: boolean; entity_id?: string; entity_type?: string; error?: unknown }> {
+    let last: Response | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const refresh = attempt > 0 && last !== undefined && (last.status === 401 || last.status === 403);
+      const form = new FormData();
+      form.set("relativePath", "null");
+      form.set("name", name);
+      form.set("type", mimeType);
+      form.set("qqfile", new Blob([data], { type: mimeType }), name);
+      let res: Response;
+      try {
+        res = await fetch(
+          `${this.config.baseUrl}/project/${this.projectId}/upload?folder_id=${encodeURIComponent(folderId)}`,
+          {
+            method: "POST",
+            headers: {
+              Cookie: await this.cookieHdr(refresh),
+              "User-Agent": this.config.userAgent,
+              Referer: this.config.projectUrl(this.projectId),
+              "X-CSRF-Token": await this.ensureCsrf(refresh),
+              Accept: "application/json",
+            },
+            body: form,
+            signal: AbortSignal.timeout(this.config.compileTimeout * 1000), // large files take a while
+          },
+        );
+      } catch (e) {
+        if (attempt === 2) throw new ClaudeleafError(`uploading ${name} failed: ${String(e)}`);
+        await sleep((attempt + 1) * 500);
+        continue;
+      }
+      last = res;
+      if (res.ok) return (await res.json().catch(() => ({}))) as { success?: boolean; entity_id?: string; entity_type?: string };
+      if (res.status === 401 || res.status === 403) {
+        this.csrf = null;
+        continue;
+      }
+      break;
+    }
+    const body = last ? (await last.text()).slice(0, 200) : "";
+    throw new ClaudeleafError(`uploading ${name} failed (${last?.status ?? "?"}): ${body}`);
+  }
+
   /** Change project compile settings; the server rejects unknown values with a 500. */
   async updateSettings(settings: { compiler?: string; rootDocId?: string; imageName?: string }): Promise<void> {
     await this.request("POST", `/project/${this.projectId}/settings`, settings);

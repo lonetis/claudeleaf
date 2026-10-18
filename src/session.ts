@@ -34,6 +34,7 @@ import {
 } from "./errors.js";
 import { parseLatexLog } from "./logParser.js";
 import { outline, type OutlineEntry } from "./outline.js";
+import { MAX_UPLOAD_BYTES, mimeFor } from "./files.js";
 import * as ot from "./ot.js";
 import { RealtimeConnection } from "./realtime.js";
 import { RestClient, type RawThread } from "./rest.js";
@@ -653,6 +654,59 @@ export class ProjectSession {
     const parent = entity.path.includes("/") ? entity.path.replace(/\/[^/]*$/, "") : "";
     entity.name = newName;
     entity.path = parent ? `${parent}/${newName}` : newName;
+  }
+
+  /**
+   * Upload bytes as a file named `name` into `folder` (root if omitted). Overleaf stores text it
+   * can edit as a document and anything else as a binary file. A same-named entry is replaced
+   * by the server, so that only happens with `overwrite`.
+   */
+  async uploadFile(
+    name: string,
+    data: Uint8Array,
+    folder?: string,
+    overwrite = false,
+    mimeType?: string,
+  ): Promise<{ id: string; type: "doc" | "file"; path: string; replaced: boolean }> {
+    if (!name || name.includes("/")) throw new EditError("name must be a plain file name; use `folder` for the location");
+    if (data.length > MAX_UPLOAD_BYTES) throw new EditError(`file is ${data.length} bytes; Overleaf accepts at most ${MAX_UPLOAD_BYTES}`);
+    const folderId = this.destFolderId(folder);
+    const parent = this.folderPathById(folderId);
+    const path = (parent ? parent + "/" : "") + name;
+    if (this.allFolders().some((f) => f.parentId === folderId && f.node.name === name)) {
+      throw new EditError(`${path} is a folder; pick another name`);
+    }
+    const existing = this.entities.find((e) => e.folderId === folderId && e.name === name);
+    if (existing && !overwrite) throw new EditError(`${path} already exists; pass overwrite=true to replace it`);
+
+    const res = await this.rest.upload(folderId, name, data, mimeType ?? mimeFor(name));
+    if (!res.success || !res.entity_id) {
+      throw new ClaudeleafError(`Overleaf rejected the upload of ${name}: ${JSON.stringify(res.error ?? res)}`);
+    }
+    const type = res.entity_type === "doc" ? "doc" : "file";
+    if (existing) {
+      this.docs.delete(existing.id); // contents changed server-side: re-join on the next read
+      this.entities = this.entities.filter((e) => e.id !== existing.id);
+    }
+    if (!this.entities.some((e) => e.id === res.entity_id)) {
+      this.entities.push({ id: res.entity_id, name, path, type, folderId });
+    }
+    return { id: res.entity_id, type, path, replaced: Boolean(existing) };
+  }
+
+  /** Bytes of a document (its text, UTF-8) or binary file. */
+  async downloadFile(path: string): Promise<{ path: string; type: "doc" | "file"; data: Buffer }> {
+    const entity = this.resolve(path);
+    if (entity.type === "doc") {
+      return { path: entity.path, type: "doc", data: Buffer.from(await this.readDocument(entity.path), "utf8") };
+    }
+    const data = await this.rest.fetchBuffer(`/project/${this.projectId}/file/${entity.id}`);
+    return { path: entity.path, type: "file", data };
+  }
+
+  /** The whole project as a zip archive (as the editor's "Download source" produces). */
+  async downloadProjectZip(): Promise<Buffer> {
+    return this.rest.fetchBuffer(`/project/${this.projectId}/download/zip`);
   }
 
   /**

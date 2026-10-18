@@ -950,3 +950,76 @@ describe("compile settings", () => {
     expect([info.compiler, info.rootDoc, info.imageName]).toEqual(["lualatex", "chapters/thesis.tex", "texlive-full:2025.1"]);
   });
 });
+
+describe("upload and download", () => {
+  function setup() {
+    const { session } = makeSession("doc text");
+    const s = session as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    s.project = {
+      rootFolder: [{ _id: "root", name: "rootFolder", docs: [], fileRefs: [], folders: [{ _id: "fi", name: "img", docs: [], fileRefs: [], folders: [] }] }],
+    };
+    s.rootFolderId = "root";
+    s.entities = [
+      { id: DOC_ID, name: "main.tex", path: "main.tex", type: "doc", folderId: "root" },
+      { id: "f1", name: "logo.png", path: "logo.png", type: "file", folderId: "root" },
+    ];
+    const uploads: unknown[][] = [];
+    let next: Record<string, unknown> = { success: true, entity_id: "new1", entity_type: "file" };
+    s.rest = {
+      upload: async (...a: unknown[]) => (uploads.push(a), next),
+      fetchBuffer: async (p: string) => Buffer.from(`bytes of ${p}`),
+    };
+    return { session, uploads, reply: (r: Record<string, unknown>) => (next = r), entities: () => s.entities as { id: string; path: string; type: string }[] };
+  }
+
+  it("uploads into a folder and registers the new entry once", async () => {
+    const { session, uploads, entities } = setup();
+    const r = await session.uploadFile("fig.png", new Uint8Array([1, 2]), "img");
+    expect(r).toEqual({ id: "new1", type: "file", path: "img/fig.png", replaced: false });
+    expect(uploads[0].slice(0, 2)).toEqual(["fi", "fig.png"]);
+    expect(uploads[0][3]).toBe("image/png");
+    expect(entities().filter((e) => e.path === "img/fig.png")).toHaveLength(1);
+  });
+
+  it("refuses to replace an existing file unless overwrite is set", async () => {
+    const { session, uploads } = setup();
+    await expect(session.uploadFile("logo.png", new Uint8Array([1]))).rejects.toThrow(/overwrite=true/);
+    expect(uploads).toEqual([]);
+  });
+
+  it("replaces on overwrite, dropping the old entry (and the stale doc mirror)", async () => {
+    const { session, reply, entities } = setup();
+    reply({ success: true, entity_id: "newer", entity_type: "file" });
+    const r = await session.uploadFile("logo.png", new Uint8Array([9]), undefined, true);
+    expect(r.replaced).toBe(true);
+    expect(entities().map((e) => e.id).sort()).toEqual(["doc1", "newer"]);
+  });
+
+  it("keeps a re-uploaded document's id and forgets its cached text", async () => {
+    const { session, reply, entities } = setup();
+    expect(await session.readDocument("main.tex")).toBe("doc text"); // opens the mirror
+    reply({ success: true, entity_id: DOC_ID, entity_type: "doc" });
+    await session.uploadFile("main.tex", Buffer.from("fresh"), undefined, true);
+    expect(entities().filter((e) => e.path === "main.tex")).toHaveLength(1);
+    expect(((session as any).docs as Map<string, unknown>).has(DOC_ID)).toBe(false); // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+
+  it("validates the name and destination, and reports a rejected upload", async () => {
+    const { session, reply } = setup();
+    await expect(session.uploadFile("a/b.png", new Uint8Array())).rejects.toThrow(/plain file name/);
+    await expect(session.uploadFile("img", new Uint8Array())).rejects.toThrow(/is a folder/);
+    await expect(session.uploadFile("x.png", new Uint8Array(), "nope")).rejects.toBeInstanceOf(DocumentNotFoundError);
+    reply({ success: false, error: "too big" });
+    await expect(session.uploadFile("y.png", new Uint8Array())).rejects.toThrow(/rejected the upload/);
+  });
+
+  it("downloads a document as its text and a binary file through the file endpoint", async () => {
+    const { session } = setup();
+    const doc = await session.downloadFile("main.tex");
+    expect([doc.type, doc.data.toString()]).toEqual(["doc", "doc text"]);
+    const file = await session.downloadFile("logo.png");
+    expect([file.type, file.data.toString()]).toEqual(["file", `bytes of /project/${"p".repeat(24)}/file/f1`]);
+    expect((await session.downloadProjectZip()).toString()).toBe(`bytes of /project/${"p".repeat(24)}/download/zip`);
+    await expect(session.downloadFile("missing.png")).rejects.toBeInstanceOf(DocumentNotFoundError);
+  });
+});

@@ -314,6 +314,51 @@ describe.skipIf(!testProject)("integration", () => {
     }
   });
 
+  // -- files of any type --
+  it("uploads and downloads text and binary files byte for byte (checked against a fresh connection)", async () => {
+    const names = ["claudeleaf_vitest_up.txt", "claudeleaf_vitest_up.png", "claudeleaf_vitest_up.bin"];
+    const cleanup = async () => {
+      for (const d of (await client.listDocuments(project, true)).filter((d) => names.includes(d.name))) {
+        await client.deleteDocument(project, d.path);
+      }
+    };
+    await cleanup();
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+    const bin = Buffer.from([0, 1, 2, 255, 254, 0, 7]);
+    try {
+      const t = await client.uploadFile(project, names[0], Buffer.from("hello\nworld\n"));
+      const p = await client.uploadFile(project, names[1], png);
+      const b = await client.uploadFile(project, names[2], bin);
+      expect([t.type, p.type, b.type]).toEqual(["doc", "file", "file"]); // Overleaf decides
+
+      expect((await client.downloadFile(project, names[0])).data.toString()).toBe("hello\nworld\n");
+      expect((await client.downloadFile(project, names[1])).data.equals(png)).toBe(true);
+      expect((await client.downloadFile(project, names[2])).data.equals(bin)).toBe(true);
+
+      const other = new OverleafClient(config);
+      try {
+        const seen = (await other.listDocuments(project, true)).map((d) => d.path);
+        expect(seen).toEqual(expect.arrayContaining(names));
+        expect((await other.downloadFile(project, names[2])).data.equals(bin)).toBe(true);
+      } finally {
+        other.close();
+      }
+
+      // a same-named upload replaces the file on the server, so it needs overwrite
+      await expect(client.uploadFile(project, names[2], Buffer.from([9]))).rejects.toThrow(/overwrite=true/);
+      expect((await client.downloadFile(project, names[2])).data.equals(bin)).toBe(true);
+      const again = await client.uploadFile(project, names[2], Buffer.from([9, 9]), undefined, true);
+      expect(again.replaced).toBe(true);
+      expect([...(await client.downloadFile(project, names[2])).data]).toEqual([9, 9]);
+      expect((await client.listDocuments(project, true)).filter((d) => d.name === names[2])).toHaveLength(1);
+
+      const zip = await client.downloadProjectZip(project);
+      expect(zip.subarray(0, 2).toString()).toBe("PK");
+    } finally {
+      await cleanup();
+    }
+  });
+
   // -- compile settings --
   it("changes compiler and main document, visible to a fresh connection, then restores them", async () => {
     const before = await client.projectInfo(project);

@@ -258,6 +258,17 @@ download dir, no overwrite without `overwrite`). `overleaf_render_pdf` rasterise
 `src/render.ts` (`mupdf`, WASM, an *optional* dependency imported lazily - a clear error if absent)
 and returns them as MCP `image` content so the agent can inspect layout; at most 6 pages per call.
 
+## Uploading and downloading files
+
+`POST /project/<id>/upload?folder_id=<id>` (multipart: `relativePath="null"`, `name`, `type`, `qqfile`;
+verified live) stores editable text as a *doc* and everything else as a *file*, answering
+`{success, entity_id, entity_type}`. A same-named upload **replaces** the entry server-side, so
+`uploadFile` refuses unless `overwrite` (and refuses a name that is a folder); on replacement it drops the
+old entity / stale doc mirror. Binary files are read with `GET /project/<id>/file/<file_id>`, docs through
+the realtime channel, the whole project with `GET /project/<id>/download/zip`. Uploads may read **any**
+local path (`files.readLocalFile`, 50 MB cap): the user approves the tool call, so no directory allow-list.
+Downloads are still confined to the download dir (see above).
+
 ## Folders & the local tree
 
 `ProjectSession` keeps two views of the file tree: `entities` (docs/files with full paths) and the
@@ -324,7 +335,7 @@ state; instead:
   `delete_range`, `delete_lines`, `set_document`, `delete_document`, `delete_folder`, `accept_tracked_changes`
   — an accepted suggestion can no longer be rejected — and `upload_file`, which replaces a
   same-named file), `false` for the purely additive ones (`insert_text`,
-  `append_text`, `create_document`, `create_folder`, `move`, `set_compile_settings`, `add_comment` — which only annotates, leaving the text
+  `append_text`, `create_document`, `create_folder`, `move`, `set_compile_settings`, `download_file`, `download_project`, `add_comment` — which only annotates, leaving the text
   unchanged — `resolve_comments`/`reopen_comments` (reversible, also `idempotentHint: true`) and `rename_document`, which changes a name, losing no content). The seven write
   tools that change document text also take an optional `trackChanges` to submit as a
   review-mode suggestion.
@@ -351,8 +362,8 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 `project(idOrName)` → `ProjectSession`. All document methods take a `project` (id or name) as
 the first argument and are `async`: `projectInfo`, `listDocuments`, `readDocument`, `getLines`,
 `documentVersion`, `search`, `insertAt`, `insert`, `append`, `deleteRange`, `replaceRange`,
-`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
-`uploadFile`, `createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
+`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `uploadFile`, `downloadFile`, `downloadProjectZip`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
+`createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
 exposes the same methods without the leading `project` argument. Every edit method takes an
 optional trailing `EditOptions` (`{trackChanges?}`) — set `trackChanges` to submit the edit as
 a review-mode tracked change (see the track-changes note above). Comments add `addComment`

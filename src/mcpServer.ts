@@ -9,13 +9,15 @@
  * Positions: `line`/`column` are 0-based; `offset`/`start`/`end` are character offsets.
  */
 
+import path from "node:path";
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
 import { OverleafClient } from "./client.js";
 import { Config } from "./config.js";
-import { saveDownload } from "./files.js";
+import { readLocalFile, saveDownload } from "./files.js";
 import { parsePageSpec, renderPdfPages } from "./render.js";
 import { COMPILERS } from "./types.js";
 
@@ -537,6 +539,76 @@ export function createServer(): McpServer {
           ]),
         ],
       };
+    },
+  );
+
+  server.registerTool(
+    "overleaf_upload_file",
+    {
+      description:
+        "Upload a file of any type (images, PDFs, .bib, data, ...) into a project. Give EITHER `localPath` (a file on " +
+        "this machine; `name` defaults to its file name) OR `contentBase64` plus a `name`. `folder` is the destination " +
+        "folder path (omit for the root). Overleaf keeps editable text as a document and everything else as a binary " +
+        "file. An existing file of the same name is only replaced with overwrite=true. Max 50 MB.",
+      inputSchema: {
+        project: z.string(),
+        localPath: z.string().optional(),
+        contentBase64: z.string().optional(),
+        name: z.string().optional(),
+        folder: z.string().optional(),
+        overwrite: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, localPath, contentBase64, name, folder, overwrite }) => {
+      if ((localPath === undefined) === (contentBase64 === undefined)) {
+        throw new Error("pass exactly one of localPath or contentBase64");
+      }
+      const fileName = name ?? (localPath ? path.basename(localPath) : undefined);
+      if (!fileName) throw new Error("`name` is required with contentBase64");
+      const data = localPath !== undefined ? await readLocalFile(localPath) : Buffer.from(contentBase64!, "base64");
+      const r = await getClient().uploadFile(project, fileName, data, folder, overwrite ?? false);
+      return result({ ok: true, ...r, bytes: data.length });
+    },
+  );
+
+  server.registerTool(
+    "overleaf_download_file",
+    {
+      description:
+        "Save a document or binary file of the project on this machine. `saveAs` is RELATIVE to the download " +
+        "directory (default: <project id>/<path>); files can only be written there. An existing file is only " +
+        "replaced with overwrite=true. Returns the absolute path.",
+      inputSchema: {
+        project: z.string(),
+        path: z.string(),
+        saveAs: z.string().optional(),
+        overwrite: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, path: filePath, saveAs, overwrite }) => {
+      const f = await getClient().downloadFile(project, filePath);
+      const id = (await getClient().projectInfo(project)).id;
+      const saved = await saveDownload(Config.fromEnv(), saveAs ?? `${id}/${f.path}`, f.data, overwrite ?? false);
+      return result({ ok: true, path: saved, bytes: f.data.length, type: f.type });
+    },
+  );
+
+  server.registerTool(
+    "overleaf_download_project",
+    {
+      description:
+        "Save the whole project as a .zip on this machine (like the editor's Download source). `saveAs` is " +
+        "RELATIVE to the download directory (default: <project id>/project.zip); overwrite=true to replace.",
+      inputSchema: { project: z.string(), saveAs: z.string().optional(), overwrite: z.boolean().optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, saveAs, overwrite }) => {
+      const zip = await getClient().downloadProjectZip(project);
+      const id = (await getClient().projectInfo(project)).id;
+      const saved = await saveDownload(Config.fromEnv(), saveAs ?? `${id}/project.zip`, zip, overwrite ?? false);
+      return result({ ok: true, path: saved, bytes: zip.length });
     },
   );
 

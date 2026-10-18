@@ -5,6 +5,7 @@
  */
 
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import type { Config } from "./config.js";
@@ -44,4 +45,36 @@ export async function saveDownload(
     throw e;
   }
   return target;
+}
+
+/** Overleaf rejects files above this size, so refuse early with a clear message. */
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+const MIME: Record<string, string> = {
+  tex: "text/x-tex", bib: "text/x-bibtex", txt: "text/plain", md: "text/markdown", csv: "text/csv",
+  json: "application/json", pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+  gif: "image/gif", svg: "image/svg+xml", eps: "application/postscript", zip: "application/zip",
+};
+
+export function mimeFor(fileName: string): string {
+  return MIME[path.extname(fileName).slice(1).toLowerCase()] ?? "application/octet-stream";
+}
+
+/**
+ * Read a local file to upload. Any readable path is allowed: reading it is the user's decision,
+ * taken when they approve the tool call. Only the size is checked.
+ */
+export async function readLocalFile(localPath: string): Promise<Buffer> {
+  const p = localPath.startsWith("~/") ? path.join(os.homedir(), localPath.slice(2)) : localPath;
+  let st;
+  try {
+    st = await fs.stat(p);
+  } catch (e) {
+    throw new ClaudeleafError(`cannot read ${localPath}: ${(e as NodeJS.ErrnoException).code ?? String(e)}`);
+  }
+  if (!st.isFile()) throw new ClaudeleafError(`${localPath} is not a regular file`);
+  if (st.size > MAX_UPLOAD_BYTES) {
+    throw new ClaudeleafError(`${localPath} is ${st.size} bytes; Overleaf accepts at most ${MAX_UPLOAD_BYTES}`);
+  }
+  return fs.readFile(p);
 }

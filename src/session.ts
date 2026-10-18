@@ -107,6 +107,8 @@ export class ProjectSession {
   private project: Record<string, any> = {};
   private entities: Entity[] = [];
   private rootFolderId: string | null = null;
+  /** Pause between compile attempts rejected as too-recently-compiled (overridable in tests). */
+  compileRetryDelayMs = 1500;
 
   private readonly docs = new Map<string, Document>();
   private readonly mutexes = new Map<string, Mutex>();
@@ -604,7 +606,17 @@ export class ProjectSession {
    * `success` is true, because LaTeX recovers and still produces a PDF.
    */
   async compile(opts: CompileOptions = {}): Promise<CompileResult> {
-    const raw = await this.rest.compile(opts);
+    let raw = await this.rest.compile(opts);
+    // Overleaf rejects a compile that follows the previous one too closely with
+    // "too-recently-compiled" (no output files, no log). Reporting that as a result would read
+    // as "no errors" for a document that was never compiled, so wait and retry instead.
+    for (let attempt = 0; raw.status === "too-recently-compiled" && attempt < 6; attempt++) {
+      await sleep(this.compileRetryDelayMs);
+      raw = await this.rest.compile(opts);
+    }
+    if (raw.status === "too-recently-compiled") {
+      throw new ClaudeleafError("compile was rate-limited by Overleaf (too-recently-compiled); retry in a few seconds");
+    }
     if (typeof raw.status !== "string") {
       // A 200 with a non-JSON body (e.g. a login page after a session-expiry redirect)
       // would otherwise look like a benign empty failure.

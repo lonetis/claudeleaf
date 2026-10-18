@@ -701,3 +701,31 @@ describe("tracked changes: listing and the overwrite guard", () => {
     expect(fake.applies).toBe(1);
   });
 });
+
+describe("compile", () => {
+  function withRest(statuses: string[]) {
+    const { session } = makeSession("x");
+    session.compileRetryDelayMs = 0;
+    const calls: number[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (session as any).rest = {
+      compile: async () => {
+        calls.push(1);
+        return { status: statuses[Math.min(calls.length, statuses.length) - 1], outputFiles: [] };
+      },
+    };
+    return { session, calls };
+  }
+
+  it("retries a too-recently-compiled response instead of reporting it as a clean build", async () => {
+    const { session, calls } = withRest(["too-recently-compiled", "too-recently-compiled", "success"]);
+    const r = await session.compile();
+    expect(r.status).toBe("success");
+    expect(calls.length).toBe(3);
+  });
+
+  it("throws if Overleaf keeps rate-limiting", async () => {
+    const { session } = withRest(["too-recently-compiled"]);
+    await expect(session.compile()).rejects.toThrow(/rate-limited/);
+  });
+});

@@ -62,7 +62,7 @@ describe("the command table", () => {
   it("covers every capability added since the first CLI", () => {
     for (const name of [
       "read-lines", "outline", "grep", "mkdir", "mv", "rmdir", "upload", "download-file", "download-project",
-      "settings", "download", "render", "history", "changes", "show", "diff", "labels", "label", "unlabel",
+      "settings", "download", "history", "changes", "show", "diff", "labels", "label", "unlabel",
       "restore-file", "revert-file", "restore-project", "tags", "tag", "tag-create", "tag-rename", "tag-delete",
       "project-create", "project-copy", "project-rename", "archive", "trash", "project-delete",
     ]) expect(COMMANDS[name], name).toBeDefined();
@@ -230,13 +230,6 @@ describe("files and downloads", () => {
     const none = harness({ fetchBuildOutput: { result: { status: "failure", outputFiles: [{ path: "output.log" }] } } });
     expect(await none.run("download p")).toBe(1);
     expect(none.text()).toContain("has no output.pdf. Available: output.log");
-  });
-
-  it("render saves PNGs and explains when there is no PDF", async () => {
-    const none = harness({ fetchBuildOutput: { result: { status: "failure", errors: [{ file: "a.tex", line: 3, message: "boom" }], outputFiles: [] } } });
-    expect(await none.run("render p")).toBe(2);
-    expect(none.text()).toContain("a.tex:3: boom");
-    await expect(harness().run("render p --dpi 10")).rejects.toThrow(); // no build result: fails before rendering
   });
 });
 

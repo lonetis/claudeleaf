@@ -166,15 +166,6 @@ describe.skipIf(!testProject)("mcp e2e", () => {
       expect(JSON.parse(compileText)).toHaveProperty("success");
       expect(JSON.parse(compileText)).toHaveProperty("badBoxes");
 
-      // seeing the result: the page comes back as an image
-      const rendered = (await mcp.callTool({ name: "overleaf_render_pdf", arguments: { project, pages: "1", dpi: 60 } })) as {
-        content: { type: string; data?: string; mimeType?: string; text?: string }[];
-      };
-      const image = rendered.content.find((c) => c.type === "image");
-      expect(image?.mimeType).toBe("image/png");
-      expect(Buffer.from(image!.data!, "base64").subarray(1, 4).toString()).toBe("PNG");
-      expect(JSON.parse(rendered.content[0].text!).totalPages).toBeGreaterThan(0);
-
       // saving a build output: confined to the download directory, no silent overwrite
       const saved = JSON.parse(toolText(await mcp.callTool({
         name: "overleaf_download_output",

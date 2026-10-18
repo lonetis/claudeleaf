@@ -247,16 +247,16 @@ returns `{status, success, errors, warnings, badBoxes, log, outputFiles, pdfUrl}
 `too-recently-compiled` (no files, no log) to a compile that follows another too closely; `compile`
 waits and retries rather than reporting that as a clean build.
 
-## Compile settings, build outputs and seeing the PDF
+## Compile settings and build outputs
 
 `POST /project/<id>/settings {compiler?, rootDocId?, imageName?}` changes how a project compiles
 (verified live; an unknown compiler is a 500, so `COMPILERS` is validated client-side). The server
 echoes `compilerUpdated` / `rootDocUpdated` / `imageNameUpdated`, which keep `projectInfo()` right
 (`rootDoc` is the main file's path). `ProjectSession.fetchBuildOutput(name)` compiles and returns
 one build file as bytes. `overleaf_download_output` saves it via `src/files.ts` (confined to the
-download dir, no overwrite without `overwrite`). `overleaf_render_pdf` rasterises pages with
-`src/render.ts` (`mupdf`, WASM, an *optional* dependency imported lazily - a clear error if absent)
-and returns them as MCP `image` content so the agent can inspect layout; at most 6 pages per call.
+download dir, no overwrite without `overwrite`).
+(There is no page-rendering tool: it needed a ~14 MB WASM PDF rasteriser, so it was dropped to keep
+`npx claudeleaf` light. To look at a result, download the PDF and open it.)
 
 ## Session validation (what "expired" means)
 

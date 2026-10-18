@@ -18,11 +18,7 @@ import { z } from "zod";
 import { OverleafClient } from "./client.js";
 import { Config } from "./config.js";
 import { readLocalFile, saveDownload } from "./files.js";
-import { parsePageSpec, renderPdfPages } from "./render.js";
 import { COMPILERS } from "./types.js";
-
-/** Cap on images returned by one overleaf_render_pdf call (each costs context). */
-const MAX_RENDER_PAGES = 6;
 
 let client: OverleafClient | null = null;
 
@@ -644,53 +640,6 @@ export function createServer(): McpServer {
     },
     async ({ project, compiler, rootDoc, imageName }) =>
       result(await getClient().setCompileSettings(project, { compiler, rootDoc, imageName })),
-  );
-
-  server.registerTool(
-    "overleaf_render_pdf",
-    {
-      description:
-        "Compile the project and return the requested PDF pages as images, so you can SEE the result and " +
-        "judge layout problems (text in the margins, figures off the page, clipped tables, bad spacing). " +
-        "`pages` is e.g. '1', '2-4' or '1,3,5-6' (default '1', at most " + MAX_RENDER_PAGES + " pages per call); " +
-        "`dpi` 50-200 (default 100). If the build produced no PDF, returns the errors instead.",
-      inputSchema: {
-        project: z.string(),
-        pages: z.string().optional(),
-        dpi: z.number().int().min(50).max(200).optional(),
-      },
-      annotations: { readOnlyHint: true, idempotentHint: false },
-    },
-    async ({ project, pages, dpi }) => {
-      const { result: build, data } = await getClient().fetchBuildOutput(project, "output.pdf");
-      const summary = {
-        status: build.status,
-        success: build.success,
-        errors: build.errors.slice(0, 10),
-        errorCount: build.errors.length,
-        badBoxCount: build.badBoxes.length,
-      };
-      if (!data) return result({ ...summary, note: "the build produced no PDF - fix the errors first" });
-      const rendered = await renderPdfPages(
-        data,
-        (total) => parsePageSpec(pages ?? "1", total).slice(0, MAX_RENDER_PAGES),
-        dpi ?? 100,
-      );
-      const meta = {
-        ...summary,
-        totalPages: rendered.totalPages,
-        rendered: rendered.pages.map((p) => ({ page: p.page, width: p.width, height: p.height })),
-      };
-      return {
-        content: [
-          { type: "text" as const, text: JSON.stringify(meta, null, 2) },
-          ...rendered.pages.flatMap((p) => [
-            { type: "text" as const, text: `Page ${p.page} of ${rendered.totalPages}` },
-            { type: "image" as const, data: Buffer.from(p.png).toString("base64"), mimeType: "image/png" },
-          ]),
-        ],
-      };
-    },
   );
 
   server.registerTool(

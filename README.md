@@ -7,7 +7,7 @@ Bring Claude (and any agent) into Overleaf. Claudeleaf is a reliable TypeScript 
 - **Real editing, not git.** Edits go through Overleaf's live collaboration channel (ShareJS over Socket.IO), so they appear instantly to everyone in the project, attributed to your user.
 - **All your projects, one instance.** List every project you can access and edit any of them by id or name — no project configured up front.
 - **Full document control** — list documents, read text, insert at a position or line/column, replace ranges or literal text, delete ranges or lines, replace a whole document, and create/delete/rename files.
-- **Compile & error logs** — trigger a LaTeX recompile and get back the status plus the parsed errors, warnings and bad boxes (with file and line), or the full raw log. Change the compiler and main file, download the PDF or log, and **render pages to images** so an agent can inspect the layout.
+- **Compile & error logs** — trigger a LaTeX recompile and get back the status plus the parsed errors, warnings and bad boxes (with file and line), or the full raw log. Change the compiler and main file, and download the PDF or log.
 - **Safe concurrent editing** — read a document's version, then pass it as `expectedVersion` to a write; the edit is refused if a collaborator changed the file in between.
 - **Review mode (track changes).** Submit any edit as a tracked change (a suggestion) with `trackChanges` instead of a direct edit, so a human accepts or rejects it in Overleaf. Requires track changes on the project (a premium feature).
 - **Comments.** Anchor a comment to a span of text (like selecting text and commenting in the editor), list a document's comments with their threads, and resolve or reopen threads by id (`claudeleaf resolve|reopen <project> <path> <threadId>...`; MCP `overleaf_resolve_comments` / `overleaf_reopen_comments`).
@@ -85,7 +85,6 @@ npx claudeleaf download-project "My Paper"
 # compile and look at the result
 npx claudeleaf settings "My Paper" --compiler xelatex --root-doc main.tex
 npx claudeleaf download "My Paper"                    # output.pdf (or --file output.log)
-npx claudeleaf render "My Paper" --pages 1-3          # PDF pages as PNGs
 
 # history
 npx claudeleaf history "My Paper" --limit 10

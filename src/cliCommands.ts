@@ -10,7 +10,6 @@ import type { OverleafClient } from "./client.js";
 import type { Config } from "./config.js";
 import { ClaudeleafError } from "./errors.js";
 import { readLocalFile, saveDownload } from "./files.js";
-import { parsePageSpec, renderPdfPages } from "./render.js";
 import type { EditOptions } from "./session.js";
 import type { HistoryUpdate, LogEntry } from "./types.js";
 import { COMPILERS } from "./types.js";
@@ -512,29 +511,6 @@ export const COMMANDS: Record<string, Command> = {
       c.io.log(await saveDownload(c.config, flagStr(c, "save-as") ?? `${id}/${file}`, data, Boolean(c.flags.overwrite)));
     },
   },
-  render: {
-    usage: "render <project> [--pages 1-3] [--dpi 100] [--out DIR]",
-    summary: "compile and save PDF pages as PNG images (replacing earlier renders in DIR)",
-    examples: ["claudeleaf render \"My Paper\" --pages 1-3 --dpi 80"],
-    async run(c) {
-      const { result, data } = await c.client.fetchBuildOutput(c.project, "output.pdf");
-      if (!data) {
-        c.io.log(`The build (${result.status}) produced no PDF; ${result.errors.length} error(s).`);
-        for (const e of result.errors.slice(0, 10)) c.io.log(`  error  ${fmtEntry(e)}`);
-        return 2;
-      }
-      const dpi = flagInt(c, "dpi") ?? 100;
-      if (dpi < 50 || dpi > 200) throw new ClaudeleafError("--dpi must be between 50 and 200");
-      const spec = flagStr(c, "pages") ?? "1";
-      const rendered = await renderPdfPages(data, (total) => parsePageSpec(spec, total), dpi);
-      const dir = flagStr(c, "out") ?? `${(await c.client.projectInfo(c.project)).id}/pages`;
-      for (const p of rendered.pages) {
-        c.io.log(await saveDownload(c.config, `${dir}/page-${p.page}.png`, p.png, true)); // disposable previews
-      }
-      c.io.log(`${rendered.pages.length} of ${rendered.totalPages} page(s) rendered at ${dpi} dpi`);
-    },
-  },
-
   // ---- history ----
   history: {
     usage: "history <project> [--limit N] [--before V] [--path P] [--json]",
@@ -743,7 +719,7 @@ export const CATEGORIES: Category[] = [
   { id: "edit", title: "Editing", summary: "change document text (with an optional concurrency check)", commands: ["append", "insert", "replace", "set"] },
   { id: "review", title: "Review and comments", summary: "comments, threads and tracked changes", commands: ["comment", "comments", "resolve", "reopen", "tracked-changes", "accept"] },
   { id: "files", title: "Folders and files", summary: "folders, moving things, upload and download", commands: ["mkdir", "mv", "rmdir", "upload", "download-file", "download-project"] },
-  { id: "compile", title: "Compiling", summary: "compile, compiler settings, PDF and page images", commands: ["compile", "settings", "download", "render"] },
+  { id: "compile", title: "Compiling", summary: "compile, compiler settings, download the PDF or log", commands: ["compile", "settings", "download"] },
   { id: "history", title: "History and labels", summary: "browse, diff and restore past versions; label versions", commands: ["history", "changes", "show", "diff", "labels", "label", "unlabel", "restore-file", "revert-file", "restore-project"] },
 ];
 

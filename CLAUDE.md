@@ -268,6 +268,23 @@ reported as "session expired" because anything but a 200 counted as invalid. A s
 for 60 s (`ensureValid(true)` forces one). `listProjects` goes through the account client, which caches the
 CSRF token instead of scraping the dashboard on every call, and retries 429/5xx like every other request.
 
+## CLI
+
+`cli.ts` is the entry point (`login`, `doctor`, `mcp`, `help`) and delegates everything else to the command table in
+`cliCommands.ts`: one `{usage, summary, examples?, account?, run(ctx)}` entry per command. Help is generated from the
+table and `CATEGORIES` (every command must be filed under exactly one category - a test enforces it): bare
+`claudeleaf` / `--help` print a short overview of the categories, `help <category>` lists its commands,
+`<command> --help` shows usage + examples, `help all` lists everything, and a mistyped command gets a short error
+with a "did you mean". A name that is both a category and a command (`projects`, `tags`, `compile`, `history`)
+shows the category for `help <name>` and the command for `<name> --help`. Handlers only call the `OverleafClient` SDK and print through an `Io`
+(`log`/`raw`/`stdin`), which is what `test/cli.test.ts` drives with a recording fake client. Rules: `account`
+commands take no leading project; value flags are listed in `VALUE_FLAGS` (any other `--flag` is a boolean);
+structured output has `--json`; writes take `--expected-version`; line/column/offset are 0-based; files are only
+written under the download dir; destructive operations need an explicit opt-in (`rmdir --recursive`,
+`project-delete <project> <exact-name>`, `restore-project ... --yes`). Existing output formats (`cat`, `ls`, `search`,
+`compile` and its exit code 2) are unchanged. When you add an SDK capability, add its command to the table, file it
+under a category, and add its name to the coverage test.
+
 ## History and labels
 
 All endpoints are `GET|POST|DELETE /project/<id>/...` and were verified live. `GET .../updates?min_count=&before=`

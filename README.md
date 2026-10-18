@@ -6,12 +6,17 @@ Bring Claude (and any agent) into Overleaf. Claudeleaf is a reliable TypeScript 
 
 - **Real editing, not git.** Edits go through Overleaf's live collaboration channel (ShareJS over Socket.IO), so they appear instantly to everyone in the project, attributed to your user.
 - **All your projects, one instance.** List every project you can access and edit any of them by id or name — no project configured up front.
-- **Full document control** — list documents, read text, insert at a position or line/column, replace ranges or literal text, delete ranges or lines, replace a whole document, create/delete/rename files, and **upload images** (e.g. a local W&B plot PNG) for `\includegraphics`: `claudeleaf upload <project> plot.png --folder figures` or the `overleaf_upload_file` MCP tool.
+- **Full document control** — list documents, read text, insert at a position or line/column, replace ranges or literal text, delete ranges or lines, replace a whole document, and create/delete/rename files.
+- **Compile & error logs** — trigger a LaTeX recompile and get back the status plus the parsed errors, warnings and bad boxes (with file and line), or the full raw log. Change the compiler and main file, download the PDF or log, and **render pages to images** so an agent can inspect the layout.
+- **Safe concurrent editing** — read a document's version, then pass it as `expectedVersion` to a write; the edit is refused if a collaborator changed the file in between.
 - **Review mode (track changes).** Submit any edit as a tracked change (a suggestion) with `trackChanges` instead of a direct edit, so a human accepts or rejects it in Overleaf. Requires track changes on the project (a premium feature).
 - **Comments.** Anchor a comment to a span of text (like selecting text and commenting in the editor), list a document's comments with their threads, and resolve or reopen threads by id (`claudeleaf resolve|reopen <project> <path> <threadId>...`; MCP `overleaf_resolve_comments` / `overleaf_reopen_comments`).
-- **Collaborators' suggestions are protected.** List a document's pending tracked changes with their authors (`claudeleaf changes <project> <path>`, `overleaf_list_tracked_changes`). Any edit that would change text inside a co-author's pending suggestion is refused before it is sent, instead of silently rewriting it (which Overleaf reports to the author as a rejected suggestion). Your own suggestions stay editable: editing inside one extends or shrinks it, as in the Overleaf editor. Override with `overwriteTrackedChanges` (SDK, MCP) / `--overwrite-tracked-changes` (CLI); the MCP tools tell an agent to use it only when the user explicitly asked to override a co-author's suggestion.
-- **Accept suggestions.** Accept pending tracked changes by id, like the review panel's Accept (`claudeleaf accept <project> <path> <id>...`, `--all`, `--before 2026-10-15`; MCP `overleaf_accept_tracked_changes`). `changes` without a path lists the whole project.
-- **Compile & error logs** — trigger a LaTeX recompile and get back the status plus the parsed errors and warnings (with file and line), or the full raw log.
+- **Collaborators' suggestions are protected.** List a document's pending tracked changes with their authors (`claudeleaf tracked-changes <project> <path>`, `overleaf_list_tracked_changes`). Any edit that would change text inside a co-author's pending suggestion is refused before it is sent, instead of silently rewriting it (which Overleaf reports to the author as a rejected suggestion). Your own suggestions stay editable: editing inside one extends or shrinks it, as in the Overleaf editor. Override with `overwriteTrackedChanges` (SDK, MCP) / `--overwrite-tracked-changes` (CLI); the MCP tools tell an agent to use it only when the user explicitly asked to override a co-author's suggestion.
+- **Accept suggestions.** Accept pending tracked changes by id, like the review panel's Accept (`claudeleaf accept <project> <path> <id>...`, `--all`, `--before 2026-10-15`; MCP `overleaf_accept_tracked_changes`). `tracked-changes` without a path lists the whole project.
+- **Structure and files** — create, move and delete folders; read a line range or a section (`outline`); upload and download files of any type, or the whole project as a zip.
+- **Search** — find text in one document or across the whole project (literal or regex, glob-scoped, with context).
+- **History** — browse the project history, diff and read old versions, manage labels, and restore a file or the whole project (always undoable).
+- **Projects and tags** — create, copy, rename, archive, trash and delete projects, and manage tags (list, create, rename, delete, file a project under one).
 - **Reliable by design** — automatic reconnect with document re-join, per-document edit serialization, and server-confirmed edits (no silent loss).
 - **Zero config, easy sign-in.** No credentials stored and nothing to configure: run `claudeleaf login` once, sign in by hand in the browser that opens (handles reCAPTCHA / SSO / 2FA), and the session is cached.
 - **Three ways to use it** — a TypeScript SDK, a CLI, and an MCP server so Claude Code can work on your projects autonomously.
@@ -52,6 +57,50 @@ npx claudeleaf replace "My Paper" main.tex "foo" "bar"
 npx claudeleaf search "My Paper" main.tex "\\section"
 npx claudeleaf compile "My Paper"                     # recompile; print errors/warnings
 npx claudeleaf compile "My Paper" --warnings --log    # also show warnings + the raw log
+npx claudeleaf compile "My Paper" --bad-boxes         # also list Overfull/Underfull boxes
+```
+
+More commands. `claudeleaf` on its own prints a short overview; `claudeleaf help <category>` lists the commands
+of one category (`session`, `projects`, `tags`, `read`, `edit`, `files`, `compile`, `history`), `claudeleaf <command> --help`
+gives details and examples, and `claudeleaf help all` lists everything. Line, column and offset values
+are 0-based, and anything written to disk goes under the download directory
+(`CLAUDELEAF_DOWNLOAD_DIR`, default `~/.claudeleaf/downloads`):
+
+```bash
+# read and edit
+npx claudeleaf cat "My Paper" main.tex --json         # text + version + line count
+npx claudeleaf outline "My Paper" main.tex            # headings with their line ranges
+npx claudeleaf read-lines "My Paper" main.tex 10 40   # just lines 10..40
+npx claudeleaf grep "My Paper" "TODO" --glob "*.tex" --context 1
+npx claudeleaf replace "My Paper" main.tex foo bar --expected-version 12   # refused if the file moved on
+
+# structure and files
+npx claudeleaf mkdir "My Paper" figures
+npx claudeleaf mv "My Paper" plot.png figures
+npx claudeleaf rmdir "My Paper" old --recursive
+npx claudeleaf upload "My Paper" ./plot.png --folder figures
+npx claudeleaf download-file "My Paper" figures/plot.png
+npx claudeleaf download-project "My Paper"
+
+# compile and look at the result
+npx claudeleaf settings "My Paper" --compiler xelatex --root-doc main.tex
+npx claudeleaf download "My Paper"                    # output.pdf (or --file output.log)
+npx claudeleaf render "My Paper" --pages 1-3          # PDF pages as PNGs
+
+# history
+npx claudeleaf history "My Paper" --limit 10
+npx claudeleaf diff "My Paper" main.tex 120 135
+npx claudeleaf label "My Paper" "submitted version"
+npx claudeleaf revert-file "My Paper" main.tex 120    # text as of version 120, in place
+npx claudeleaf restore-project "My Paper" 120 --yes   # whole project; labels the current state first
+
+# projects and tags
+npx claudeleaf projects --tag Thesis
+npx claudeleaf tag-create Thesis --color "#1a2b3c"
+npx claudeleaf tag "My Paper" Thesis
+npx claudeleaf project-copy "My Paper" "My Paper v2" --tags Thesis
+npx claudeleaf archive "My Paper"                     # --undo to bring it back
+npx claudeleaf project-delete "My Paper" "My Paper"   # permanent: repeat the exact name
 ```
 
 Suggest an edit instead of making it, and comment on a span of text:
@@ -76,7 +125,9 @@ claude mcp add claudeleaf -- npx -y claudeleaf mcp
 ```
 
 The tools reuse the session from `claudeleaf login` (they won't pop a browser). Claude can
-`overleaf_list_projects`, then read, edit, and compile documents in any project by id or name.
+`overleaf_list_projects`, then read, search, edit, compile (and look at the PDF), browse history and manage
+folders, files, projects and tags in any project by id or name. Writes accept `expectedVersion` so Claude
+never overwrites a collaborator's concurrent change.
 
 It can also work in **review mode** rather than editing directly — the seven tools that write
 document text (`insert_text`, `append_text`, `replace_text`, `replace_range`, `delete_range`,

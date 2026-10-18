@@ -48,6 +48,7 @@ import type {
   FolderInfo,
   TrackedChange,
 } from "./types.js";
+import { COMPILERS } from "./types.js";
 import { findConflicts, foreignChanges, parseChanges, type ParsedChange } from "./trackedChanges.js";
 import { Deferred, Mutex, sleep } from "./util.js";
 
@@ -59,6 +60,13 @@ const TREE_EVENTS = new Set([
   "reciveEntityRename",
   "reciveEntityMove",
 ]);
+
+/** Realtime events that carry a changed project setting as their single argument. */
+const SETTING_EVENTS: Record<string, string> = {
+  compilerUpdated: "compiler",
+  rootDocUpdated: "rootDoc_id",
+  imageNameUpdated: "imageName",
+};
 
 type OpBuilder = (doc: Document) => { op: ot.Op; cursor: number | null };
 type ConfirmResult = { status: "confirmed"; version?: number } | { status: "dropped" | "timeout" };
@@ -164,7 +172,9 @@ export class ProjectSession {
       id: (p._id as string) ?? this.projectId,
       name: (p.name as string) ?? "",
       rootDocId: p.rootDoc_id as string | undefined,
+      rootDoc: this.entities.find((e) => e.id === p.rootDoc_id)?.path,
       compiler: p.compiler as string | undefined,
+      imageName: p.imageName as string | undefined,
       owner: owner.email as string | undefined,
       members: ((p.members as Record<string, any>[]) ?? []).map((m) => m.email),
       publicAccessLevel: p.publicAccesLevel as string | undefined,
@@ -700,6 +710,56 @@ export class ProjectSession {
     return counts;
   }
 
+  /**
+   * Change how the project compiles: the LaTeX engine, the main (root) document and/or the TeX
+   * Live image. Returns the project info as it is afterwards.
+   */
+  async setCompileSettings(opts: {
+    compiler?: string;
+    rootDoc?: string;
+    imageName?: string;
+  }): Promise<ProjectInfo> {
+    const payload: { compiler?: string; rootDocId?: string; imageName?: string } = {};
+    if (opts.compiler !== undefined) {
+      if (!(COMPILERS as readonly string[]).includes(opts.compiler)) {
+        throw new EditError(`unknown compiler ${opts.compiler} (use one of: ${COMPILERS.join(", ")})`);
+      }
+      payload.compiler = opts.compiler;
+    }
+    if (opts.rootDoc !== undefined) {
+      const entity = this.resolve(opts.rootDoc);
+      if (entity.type !== "doc") throw new EditError(`${entity.path} is a file, not a document: it cannot be the main file`);
+      payload.rootDocId = entity.id;
+    }
+    if (opts.imageName !== undefined) {
+      if (!opts.imageName.trim()) throw new EditError("imageName must not be empty");
+      payload.imageName = opts.imageName.trim();
+    }
+    if (Object.keys(payload).length === 0) {
+      throw new EditError("nothing to change: pass compiler, rootDoc and/or imageName");
+    }
+    await this.rest.updateSettings(payload);
+    if (payload.compiler) this.project.compiler = payload.compiler;
+    if (payload.rootDocId) this.project.rootDoc_id = payload.rootDocId;
+    if (payload.imageName) this.project.imageName = payload.imageName;
+    return this.projectInfo();
+  }
+
+  /**
+   * Compile, then fetch one build output (`output.pdf`, `output.log`, ...) as bytes. `data` is
+   * undefined when the build produced no such file (e.g. a failed compile has no PDF).
+   */
+  async fetchBuildOutput(
+    fileName = "output.pdf",
+    opts: CompileOptions = {},
+  ): Promise<{ result: CompileResult; data?: Buffer }> {
+    const result = await this.compile(opts);
+    const file = result.outputFiles.find((f) => f.path === fileName);
+    if (!file) return { result };
+    const rel = file.url.startsWith(this.config.baseUrl) ? file.url.slice(this.config.baseUrl.length) : file.url;
+    return { result, data: await this.rest.fetchBuffer(rel) };
+  }
+
   // -- compile ----------------------------------------------------------
   /**
    * Recompile the project's root document and return the status plus the parsed log.
@@ -1199,6 +1259,7 @@ export class ProjectSession {
       return;
     }
     if (TREE_EVENTS.has(name)) this.applyTreeEvent(name, args);
+    else if (name in SETTING_EVENTS && typeof args[0] === "string") this.project[SETTING_EVENTS[name]] = args[0];
   }
 
   private resolveConfirmation(docId: string | undefined, version: number | undefined): void {

@@ -1,10 +1,12 @@
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { loadCachedCookies, validateCookies } from "../src/auth.js";
 import { OverleafClient } from "../src/client.js";
@@ -30,8 +32,10 @@ function toolText(res: { content: unknown }): string {
 describe.skipIf(!testProject)("mcp e2e", () => {
   let client: OverleafClient;
   let project: string;
+  let downloadDir: string;
 
   beforeAll(async () => {
+    downloadDir = await fs.mkdtemp(path.join(os.tmpdir(), "claudeleaf-e2e-"));
     client = new OverleafClient(config);
     project = testProject!;
     const existing = (await client.listDocuments(project)).map((d) => d.path);
@@ -53,10 +57,11 @@ describe.skipIf(!testProject)("mcp e2e", () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: ["--import", "tsx", path.join(repoRoot, "src", "cli.ts"), "mcp"],
-      env: process.env as Record<string, string>,
+      env: { ...process.env, CLAUDELEAF_DOWNLOAD_DIR: downloadDir } as Record<string, string>,
       cwd: repoRoot,
     });
     const mcp = new Client({ name: "test", version: "1.0.0" });
+    onTestFinished(() => fs.rm(downloadDir, { recursive: true, force: true }));
     await mcp.connect(transport);
     try {
       const tools = await mcp.listTools();
@@ -113,6 +118,28 @@ describe.skipIf(!testProject)("mcp e2e", () => {
       const compileText = toolText(compiled as { content: unknown });
       expect(compileText).toContain('"status"');
       expect(JSON.parse(compileText)).toHaveProperty("success");
+      expect(JSON.parse(compileText)).toHaveProperty("badBoxes");
+
+      // seeing the result: the page comes back as an image
+      const rendered = (await mcp.callTool({ name: "overleaf_render_pdf", arguments: { project, pages: "1", dpi: 60 } })) as {
+        content: { type: string; data?: string; mimeType?: string; text?: string }[];
+      };
+      const image = rendered.content.find((c) => c.type === "image");
+      expect(image?.mimeType).toBe("image/png");
+      expect(Buffer.from(image!.data!, "base64").subarray(1, 4).toString()).toBe("PNG");
+      expect(JSON.parse(rendered.content[0].text!).totalPages).toBeGreaterThan(0);
+
+      // saving a build output: confined to the download directory, no silent overwrite
+      const saved = JSON.parse(toolText(await mcp.callTool({
+        name: "overleaf_download_output",
+        arguments: { project, file: "output.pdf", saveAs: "e2e/out.pdf" },
+      }) as { content: unknown }));
+      expect(saved.path).toBe(path.join(downloadDir, "e2e", "out.pdf"));
+      expect((await fs.readFile(saved.path)).subarray(0, 4).toString()).toBe("%PDF");
+      const again = await mcp.callTool({ name: "overleaf_download_output", arguments: { project, saveAs: "e2e/out.pdf" } });
+      expect(again.isError).toBe(true);
+      const escape = await mcp.callTool({ name: "overleaf_download_output", arguments: { project, saveAs: "../escape.pdf" } });
+      expect(escape.isError).toBe(true);
     } finally {
       await mcp.close();
     }

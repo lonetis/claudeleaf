@@ -28,11 +28,19 @@ export interface ProjectSummary {
   trashed: boolean;
 }
 
+/** LaTeX engines Overleaf accepts for a project's compiler setting. */
+export const COMPILERS = ["pdflatex", "latex", "xelatex", "lualatex"] as const;
+export type Compiler = (typeof COMPILERS)[number];
+
 export interface ProjectInfo {
   id: string;
   name: string;
   rootDocId?: string;
+  /** Path of the main (root) document, when it is a known document of the project. */
+  rootDoc?: string;
   compiler?: string;
+  /** TeX Live image, e.g. `texlive-full:2026.1`. */
+  imageName?: string;
   owner?: string;
   members: (string | undefined)[];
   publicAccessLevel?: string;

@@ -903,3 +903,50 @@ describe("folders: move and delete", () => {
     expect(paths()).toContain("paper.tex");
   });
 });
+
+describe("compile settings", () => {
+  function setup() {
+    const { session } = makeSession("x");
+    const s = session as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    s.project = { compiler: "pdflatex", rootDoc_id: "d0", imageName: "texlive-full:2026.1", rootFolder: [] };
+    s.entities = [
+      { id: "d0", name: "main.tex", path: "main.tex", type: "doc", folderId: "root" },
+      { id: "d1", name: "thesis.tex", path: "chapters/thesis.tex", type: "doc", folderId: "fc" },
+      { id: "f1", name: "logo.png", path: "logo.png", type: "file", folderId: "root" },
+    ];
+    const sent: unknown[] = [];
+    s.rest = { updateSettings: async (x: unknown) => void sent.push(x) };
+    return { session, sent, event: (n: string, a: unknown[]) => s.onEvent(n, a) };
+  }
+
+  it("reports the main file path, compiler and image in project info", () => {
+    const info = setup().session.projectInfo();
+    expect([info.compiler, info.rootDoc, info.imageName]).toEqual(["pdflatex", "main.tex", "texlive-full:2026.1"]);
+  });
+
+  it("changes the compiler and the main document in one call", async () => {
+    const { session, sent } = setup();
+    const info = await session.setCompileSettings({ compiler: "xelatex", rootDoc: "chapters/thesis.tex" });
+    expect(sent).toEqual([{ compiler: "xelatex", rootDocId: "d1" }]);
+    expect([info.compiler, info.rootDoc]).toEqual(["xelatex", "chapters/thesis.tex"]);
+  });
+
+  it("rejects bad input before calling Overleaf", async () => {
+    const { session, sent } = setup();
+    await expect(session.setCompileSettings({ compiler: "word" })).rejects.toThrow(/unknown compiler/);
+    await expect(session.setCompileSettings({ rootDoc: "logo.png" })).rejects.toThrow(/not a document/);
+    await expect(session.setCompileSettings({ rootDoc: "missing.tex" })).rejects.toBeInstanceOf(DocumentNotFoundError);
+    await expect(session.setCompileSettings({ imageName: "  " })).rejects.toThrow(/must not be empty/);
+    await expect(session.setCompileSettings({})).rejects.toThrow(/nothing to change/);
+    expect(sent).toEqual([]);
+  });
+
+  it("follows settings changed by a collaborator", () => {
+    const { session, event } = setup();
+    event("compilerUpdated", ["lualatex"]);
+    event("rootDocUpdated", ["d1"]);
+    event("imageNameUpdated", ["texlive-full:2025.1"]);
+    const info = session.projectInfo();
+    expect([info.compiler, info.rootDoc, info.imageName]).toEqual(["lualatex", "chapters/thesis.tex", "texlive-full:2025.1"]);
+  });
+});

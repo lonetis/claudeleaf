@@ -247,6 +247,17 @@ returns `{status, success, errors, warnings, badBoxes, log, outputFiles, pdfUrl}
 `too-recently-compiled` (no files, no log) to a compile that follows another too closely; `compile`
 waits and retries rather than reporting that as a clean build.
 
+## Compile settings, build outputs and seeing the PDF
+
+`POST /project/<id>/settings {compiler?, rootDocId?, imageName?}` changes how a project compiles
+(verified live; an unknown compiler is a 500, so `COMPILERS` is validated client-side). The server
+echoes `compilerUpdated` / `rootDocUpdated` / `imageNameUpdated`, which keep `projectInfo()` right
+(`rootDoc` is the main file's path). `ProjectSession.fetchBuildOutput(name)` compiles and returns
+one build file as bytes. `overleaf_download_output` saves it via `src/files.ts` (confined to the
+download dir, no overwrite without `overwrite`). `overleaf_render_pdf` rasterises pages with
+`src/render.ts` (`mupdf`, WASM, an *optional* dependency imported lazily - a clear error if absent)
+and returns them as MCP `image` content so the agent can inspect layout; at most 6 pages per call.
+
 ## Folders & the local tree
 
 `ProjectSession` keeps two views of the file tree: `entities` (docs/files with full paths) and the
@@ -313,7 +324,7 @@ state; instead:
   `delete_range`, `delete_lines`, `set_document`, `delete_document`, `delete_folder`, `accept_tracked_changes`
   — an accepted suggestion can no longer be rejected — and `upload_file`, which replaces a
   same-named file), `false` for the purely additive ones (`insert_text`,
-  `append_text`, `create_document`, `create_folder`, `move`, `add_comment` — which only annotates, leaving the text
+  `append_text`, `create_document`, `create_folder`, `move`, `set_compile_settings`, `add_comment` — which only annotates, leaving the text
   unchanged — `resolve_comments`/`reopen_comments` (reversible, also `idempotentHint: true`) and `rename_document`, which changes a name, losing no content). The seven write
   tools that change document text also take an optional `trackChanges` to submit as a
   review-mode suggestion.
@@ -329,6 +340,8 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 - `CLAUDELEAF_LOGIN_TIMEOUT`, `CLAUDELEAF_CONNECT_TIMEOUT`, `CLAUDELEAF_REQUEST_TIMEOUT`,
   `CLAUDELEAF_COMPILE_TIMEOUT` (compiling can be slow; default 180), `CLAUDELEAF_HEARTBEAT_INTERVAL`
   — timeouts in seconds.
+- `CLAUDELEAF_DOWNLOAD_DIR` — the only place `overleaf_download_output` may write (default
+  `~/.claudeleaf/downloads`); `saveAs` is relative to it and `..`/absolute paths are refused.
 - `OVERLEAF_TEST_PROJECT` — project id/name the live tests operate on (default: the dev
   project).
 
@@ -338,7 +351,7 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 `project(idOrName)` → `ProjectSession`. All document methods take a `project` (id or name) as
 the first argument and are `async`: `projectInfo`, `listDocuments`, `readDocument`, `getLines`,
 `documentVersion`, `search`, `insertAt`, `insert`, `append`, `deleteRange`, `replaceRange`,
-`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
+`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
 `uploadFile`, `createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
 exposes the same methods without the leading `project` argument. Every edit method takes an
 optional trailing `EditOptions` (`{trackChanges?}`) — set `trackChanges` to submit the edit as

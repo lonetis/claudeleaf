@@ -227,6 +227,11 @@ export class RestClient {
     await this.request("DELETE", `/project/${this.projectId}/${type}/${entityId}`);
   }
 
+  /** Change project compile settings; the server rejects unknown values with a 500. */
+  async updateSettings(settings: { compiler?: string; rootDocId?: string; imageName?: string }): Promise<void> {
+    await this.request("POST", `/project/${this.projectId}/settings`, settings);
+  }
+
   /** Move a doc, file or folder into `folderId` (the destination folder's id). */
   async moveEntity(entityId: string, type: EntityType, folderId: string): Promise<void> {
     await this.request("POST", `/project/${this.projectId}/${type}/${entityId}/move`, {
@@ -281,6 +286,21 @@ export class RestClient {
       },
       this.config.compileTimeout * 1000, // compiling can take far longer than a normal request
     )) as RawCompileResponse;
+  }
+
+  /** GET an output file (e.g. the PDF) as raw bytes. `path` is server-relative, incl. query. */
+  async fetchBuffer(path: string): Promise<Buffer> {
+    const ch = await this.cookieHdr(false);
+    const res = await fetch(`${this.config.baseUrl}${path}`, {
+      headers: {
+        Cookie: ch,
+        "User-Agent": this.config.userAgent,
+        Referer: this.config.projectUrl(this.projectId),
+      },
+      signal: AbortSignal.timeout(this.config.compileTimeout * 1000),
+    });
+    if (!res.ok) throw new ClaudeleafError(`fetching ${path} failed (${res.status})`);
+    return Buffer.from(await res.arrayBuffer());
   }
 
   /** GET an output file (e.g. the log) as text. `path` is server-relative, incl. query. */

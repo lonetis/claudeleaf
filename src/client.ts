@@ -280,6 +280,17 @@ export class OverleafClient {
     await (await this.project(project)).renameDocument(path, newName);
   }
 
+  async setCompileSettings(
+    project: string,
+    opts: { compiler?: string; rootDoc?: string; imageName?: string },
+  ): Promise<ProjectInfo> {
+    return (await this.project(project)).setCompileSettings(opts);
+  }
+
+  async fetchBuildOutput(project: string, fileName?: string, opts?: CompileOptions) {
+    return (await this.project(project)).fetchBuildOutput(fileName, opts);
+  }
+
   async moveEntity(project: string, path: string, destFolder?: string) {
     return (await this.project(project)).moveEntity(path, destFolder);
   }

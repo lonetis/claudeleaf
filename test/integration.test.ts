@@ -314,6 +314,31 @@ describe.skipIf(!testProject)("integration", () => {
     }
   });
 
+  // -- compile settings --
+  it("changes compiler and main document, visible to a fresh connection, then restores them", async () => {
+    const before = await client.projectInfo(project);
+    const fresh = async () => {
+      const other = new OverleafClient(config);
+      try {
+        return await other.projectInfo(project);
+      } finally {
+        other.close();
+      }
+    };
+    try {
+      const target = before.compiler === "xelatex" ? "lualatex" : "xelatex";
+      const after = await client.setCompileSettings(project, { compiler: target, rootDoc: SCRATCH });
+      expect([after.compiler, after.rootDoc]).toEqual([target, SCRATCH]);
+      const seen = await fresh();
+      expect([seen.compiler, seen.rootDoc]).toEqual([target, SCRATCH]);
+      await expect(client.setCompileSettings(project, { compiler: "word" })).rejects.toThrow(/unknown compiler/);
+    } finally {
+      await client.setCompileSettings(project, { compiler: before.compiler, rootDoc: before.rootDoc });
+    }
+    const restored = await fresh();
+    expect([restored.compiler, restored.rootDocId]).toEqual([before.compiler, before.rootDocId]);
+  });
+
   // -- compile --
   it("compiles and returns status, log and output files", async () => {
     const r = await client.compile(project);

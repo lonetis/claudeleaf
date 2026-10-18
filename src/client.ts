@@ -15,7 +15,7 @@
 import { SessionManager } from "./auth.js";
 import { Config, parseProjectId } from "./config.js";
 import type { Document } from "./document.js";
-import { ProjectNotFoundError } from "./errors.js";
+import { AuthError, ProjectNotFoundError } from "./errors.js";
 import { listProjects as restListProjects } from "./rest.js";
 import { ProjectSession, type EditOptions } from "./session.js";
 import type { MatchOptions } from "./searchText.js";
@@ -56,10 +56,11 @@ export class OverleafClient {
 
   async isLoggedIn(): Promise<boolean> {
     try {
-      await this.sessions.ensureValid();
+      await this.sessions.ensureValid(true);
       return true;
-    } catch {
-      return false;
+    } catch (e) {
+      if (e instanceof AuthError) return false;
+      throw e; // Overleaf unreachable / rate limiting: not the same as "not signed in"
     }
   }
 

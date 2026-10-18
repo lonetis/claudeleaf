@@ -12,8 +12,9 @@ import path from "node:path";
 import type { Page } from "playwright-core"; // type-only: erased, so the module isn't loaded
 
 import type { Config } from "./config.js";
-import { AuthError } from "./errors.js";
+import { AuthError, ConnectionError } from "./errors.js";
 import type { Cookies } from "./types.js";
+import { sleep } from "./util.js";
 
 const SESSION_COOKIE_NAMES = ["overleaf_session2", "overleaf.sid", "sharelatex.sid"];
 const RELEVANT_COOKIES = [...SESSION_COOKIE_NAMES, "deviceHistory"];
@@ -56,20 +57,52 @@ export function saveCookies(config: Config, cookies: Cookies): void {
   fs.renameSync(tmp, file);
 }
 
-/** True if the cookies grant authenticated access to the account dashboard. */
-export async function validateCookies(config: Config, cookies: Cookies): Promise<boolean> {
-  let res: Response;
-  try {
-    res = await fetch(`${config.baseUrl}/project`, {
-      headers: { Cookie: cookieHeader(cookies), "User-Agent": config.userAgent },
-      redirect: "manual",
-    });
-  } catch {
-    return false;
+/**
+ * What Overleaf said about a session: `valid`; `invalid` (it clearly rejected the cookies - a
+ * redirect to login, 401/403, or a login page); or `unavailable` (rate limiting, a server error
+ * or a network failure - the session may well be fine, so this must NOT be read as "expired").
+ */
+export type SessionCheck = "valid" | "invalid" | "unavailable";
+
+export interface CheckOptions {
+  /** Attempts before giving up on a transient failure (default 3). */
+  attempts?: number;
+  /** Base back-off in ms, multiplied by the attempt number (default 500). */
+  baseDelayMs?: number;
+}
+
+/** Ask the dashboard whether the cookies grant access, retrying transient failures. */
+export async function checkSession(
+  config: Config,
+  cookies: Cookies,
+  { attempts = 3, baseDelayMs = 500 }: CheckOptions = {},
+): Promise<SessionCheck> {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let wait = baseDelayMs * attempt;
+    try {
+      const res = await fetch(`${config.baseUrl}/project`, {
+        headers: { Cookie: cookieHeader(cookies), "User-Agent": config.userAgent },
+        redirect: "manual",
+        signal: AbortSignal.timeout(config.requestTimeout * 1000),
+      });
+      if (res.status === 200) {
+        const m = USER_ID_RE.exec(await res.text());
+        return m && m[1] ? "valid" : "invalid"; // a 200 without a user id is the login page
+      }
+      if ((res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) return "invalid";
+      const retryAfter = Number(res.headers.get("retry-after"));
+      if (retryAfter > 0) wait = Math.min(retryAfter * 1000, 5000);
+    } catch {
+      /* network error or timeout: transient */
+    }
+    if (attempt < attempts) await sleep(wait);
   }
-  if (res.status !== 200) return false;
-  const m = USER_ID_RE.exec(await res.text());
-  return Boolean(m && m[1]);
+  return "unavailable";
+}
+
+/** True if the cookies grant authenticated access to the account dashboard. */
+export async function validateCookies(config: Config, cookies: Cookies, opts?: CheckOptions): Promise<boolean> {
+  return (await checkSession(config, cookies, opts)) === "valid";
 }
 
 function extractCookies(
@@ -173,11 +206,17 @@ export async function browserLogin(config: Config): Promise<Cookies> {
   }
 }
 
+/** How long a successful validation is trusted before the dashboard is asked again. */
+const VALIDATION_TTL_MS = 60_000;
+
 export type CookieProvider = (forceRefresh: boolean) => Cookies;
 
 /** Provides the cached auth cookies, or directs the user to `login` when missing. */
 export class SessionManager {
   private cached: Cookies | null = null;
+  private validatedAt = 0;
+  /** Retry tuning for session checks (tests shorten the back-off). */
+  checkOptions: CheckOptions = {};
 
   constructor(private readonly config: Config) {}
 
@@ -187,7 +226,10 @@ export class SessionManager {
    * session a concurrent `login` just wrote) - it does NOT throw when a session exists.
    */
   cookies(forceRefresh = false): Cookies {
-    if (forceRefresh) this.cached = null;
+    if (forceRefresh) {
+      this.cached = null;
+      this.validatedAt = 0;
+    }
     if (this.cached) return this.cached;
     const cached = loadCachedCookies(this.config);
     if (cached) {
@@ -204,13 +246,31 @@ export class SessionManager {
     const cookies = await browserLogin(this.config);
     saveCookies(this.config, cookies);
     this.cached = cookies;
+    this.validatedAt = Date.now();
     return cookies;
   }
 
-  /** Return valid cookies, raising a clear error if a (re)login is needed. */
-  async ensureValid(): Promise<Cookies> {
+  /**
+   * Return valid cookies. A validation is remembered for a minute (so a burst of operations does
+   * not hit the dashboard each time); pass `fresh` to force a new check. Raises {@link AuthError}
+   * only when Overleaf really rejected the session, and {@link ConnectionError} when it could not
+   * tell (rate limiting, server error, network) - never claiming a good session has expired.
+   */
+  async ensureValid(fresh = false): Promise<Cookies> {
     const cookies = this.cookies();
-    if (await validateCookies(this.config, cookies)) return cookies;
+    if (!fresh && Date.now() - this.validatedAt < VALIDATION_TTL_MS) return cookies;
+    const state = await checkSession(this.config, cookies, this.checkOptions);
+    if (state === "valid") {
+      this.validatedAt = Date.now();
+      return cookies;
+    }
+    this.validatedAt = 0;
+    if (state === "unavailable") {
+      throw new ConnectionError(
+        "Overleaf did not answer the session check (rate limiting, a server error or no network). " +
+          "The session itself was not rejected - wait a moment and retry.",
+      );
+    }
     throw new AuthError(
       "The cached Overleaf session is invalid or expired. Run `claudeleaf login` again.",
     );

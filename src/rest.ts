@@ -92,7 +92,7 @@ export class RestClient {
   ) {}
 
   private async cookieHdr(forceRefresh: boolean): Promise<string> {
-    const cookies = forceRefresh ? await this.sessions.ensureValid() : this.sessions.cookies();
+    const cookies = forceRefresh ? await this.sessions.ensureValid(true) : this.sessions.cookies();
     return cookieHeader(cookies);
   }
 

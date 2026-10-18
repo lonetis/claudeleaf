@@ -258,6 +258,16 @@ download dir, no overwrite without `overwrite`). `overleaf_render_pdf` rasterise
 `src/render.ts` (`mupdf`, WASM, an *optional* dependency imported lazily - a clear error if absent)
 and returns them as MCP `image` content so the agent can inspect layout; at most 6 pages per call.
 
+## Session validation (what "expired" means)
+
+`auth.checkSession` asks the dashboard and answers `valid`, `invalid` (a redirect to login, 401/403 or a
+login page: Overleaf really rejected the cookies) or `unavailable` (429, 5xx, timeout, network error:
+retried with back-off, honouring `Retry-After`, then reported as *unavailable*). `SessionManager.ensureValid`
+raises `AuthError` only for `invalid` and `ConnectionError` for `unavailable` - a burst of requests used to be
+reported as "session expired" because anything but a 200 counted as invalid. A successful check is trusted
+for 60 s (`ensureValid(true)` forces one). `listProjects` goes through the account client, which caches the
+CSRF token instead of scraping the dashboard on every call, and retries 429/5xx like every other request.
+
 ## Searching
 
 `overleaf_search` searches one document; `overleaf_search_project` searches all of them (optionally

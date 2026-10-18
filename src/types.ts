@@ -68,6 +68,54 @@ export interface TagInfo {
   projectIds: string[];
 }
 
+/** A named point in a project's history. `version` is a history version number. */
+export interface HistoryLabel {
+  id: string;
+  comment: string;
+  version: number;
+  user?: string;
+  createdAt?: string;
+}
+
+/** One entry of a project's history: the changes between two history versions. */
+export interface HistoryUpdate {
+  fromVersion: number;
+  toVersion: number;
+  /** ISO timestamps of the first and last change in the entry. */
+  start: string;
+  end: string;
+  users: string[];
+  /** What produced it, e.g. `upload`, `project-restore`; absent for ordinary editing. */
+  origin?: string;
+  /** Documents edited in this entry. */
+  edited: string[];
+  added: string[];
+  removed: string[];
+  renamed: { from: string; to: string }[];
+  labels: HistoryLabel[];
+}
+
+export interface HistoryPage {
+  updates: HistoryUpdate[];
+  /** Pass as `before` to get the next (older) page; absent on the last page. */
+  nextBefore?: number;
+}
+
+export interface DiffChunk {
+  type: "unchanged" | "added" | "removed";
+  text: string;
+  /** Who made the change (added/removed chunks). */
+  users?: string[];
+}
+
+export interface FileChange {
+  path: string;
+  /** `edited`, `added`, `removed` or `renamed`; absent when the file is unchanged. */
+  operation?: string;
+  /** New path, for a rename. */
+  newPath?: string;
+}
+
 export interface ProjectSummary {
   id: string;
   name: string;

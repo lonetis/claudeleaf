@@ -370,6 +370,93 @@ describe.skipIf(!testProject)("integration", () => {
     expect((await client.listProjects()).filter((p) => p.name.startsWith(PFX))).toEqual([]);
   });
 
+  // -- history & labels --
+  it("reads history, diffs, labels, restores and reverts a throwaway document", async () => {
+    const DOC = "claudeleaf_vitest_hist.tex";
+    const LABEL = "claudeleaf-vitest-label";
+    const cleanup = async () => {
+      for (const d of (await client.listDocuments(project)).filter((d) => d.name.startsWith("claudeleaf_vitest_hist"))) {
+        await client.deleteDocument(project, d.path);
+      }
+      for (const l of (await client.listLabels(project)).filter((l) => l.comment === LABEL)) await client.deleteLabel(project, l.id);
+    };
+    const latest = async () => (await client.history(project, { limit: 1 })).updates[0]?.toVersion ?? 0;
+    const advancedBeyond = (v: number) => waitFor(async () => (await latest()) > v, 20000);
+    await cleanup();
+    try {
+      await client.createDocument(project, DOC);
+      await client.setText(project, DOC, "version one\n");
+      expect(await advancedBeyond(0)).toBe(true);
+      const v1 = await latest();
+      await client.setText(project, DOC, "version two\nsecond line\n");
+      expect(await advancedBeyond(v1)).toBe(true);
+      const v2 = await latest();
+
+      const mine = await client.history(project, { path: DOC });
+      expect(mine.updates.length).toBeGreaterThan(0);
+      expect(mine.updates[0].toVersion).toBe(v2);
+      expect(mine.updates[0].users.length).toBeGreaterThan(0);
+      const paged = await client.history(project, { limit: 1 });
+      expect(paged.updates).toHaveLength(1);
+      expect(paged.nextBefore).toBeLessThan(paged.updates[0].toVersion);
+      const older = await client.history(project, { limit: 1, before: paged.nextBefore });
+      expect(older.updates[0].toVersion).toBeLessThanOrEqual(paged.nextBefore!);
+
+      expect(await client.fileAtVersion(project, DOC, v1)).toBe("version one\n");
+      expect(await client.fileAtVersion(project, DOC, v2)).toBe("version two\nsecond line\n");
+      const diff = await client.diffFile(project, DOC, v1, v2);
+      expect([diff.identical, diff.addedChars > 0, diff.chunks.some((c) => c.type === "added")]).toEqual([false, true, true]);
+      expect((await client.diffFile(project, DOC, v2, v2)).identical).toBe(true);
+      expect(await client.changedFiles(project, v1, v2)).toEqual(expect.arrayContaining([expect.objectContaining({ path: DOC, operation: "edited" })]));
+
+      const label = await client.createLabel(project, LABEL, v1);
+      expect(label.version).toBe(v1);
+      expect((await client.listLabels(project)).map((l) => l.comment)).toContain(LABEL);
+      await client.deleteLabel(project, LABEL);
+      expect((await client.listLabels(project)).map((l) => l.comment)).not.toContain(LABEL);
+
+      const copy = await client.restoreFile(project, DOC, v1); // the file exists: restored as a copy
+      expect(copy.path).toMatch(/Restored on/);
+      expect(await client.readDocument(project, DOC)).toBe("version two\nsecond line\n"); // untouched
+      expect(await client.readDocument(project, copy.path!)).toBe("version one\n");
+
+      const current = await client.documentVersion(project, DOC);
+      await expect(client.revertFile(project, DOC, v1, current + 5)).rejects.toThrow(/expected/);
+      await client.revertFile(project, DOC, v1, current);
+      expect(await client.readDocument(project, DOC)).toBe("version one\n");
+    } finally {
+      await cleanup().catch((e) => console.warn("history cleanup failed:", String(e)));
+    }
+  });
+
+  it("restores a whole throwaway project, leaving a safety label (checked on a project of its own)", async () => {
+    const NAME = "claudeleaf-vitest-hist-project";
+    const cleanup = async () => {
+      for (const p of (await client.listProjects()).filter((p) => p.name === NAME && p.accessLevel === "owner")) {
+        await client.deleteProject(p.id, p.name);
+      }
+    };
+    await cleanup();
+    try {
+      const { id } = await client.createProject(NAME);
+      const latest = async () => (await client.history(id, { limit: 1 })).updates[0]?.toVersion ?? 0;
+      await client.setText(id, "main.tex", "AAA\n");
+      expect(await waitFor(async () => (await latest()) > 0, 20000)).toBe(true);
+      const vA = await latest();
+      await client.setText(id, "main.tex", "BBB\nmore\n");
+      expect(await waitFor(async () => (await latest()) > vA, 20000)).toBe(true);
+
+      const r = await client.restoreProject(id, vA);
+      expect(r.restored.map((f) => f.path)).toContain("main.tex");
+      expect(r.safetyLabel.comment).toBe(`Before restoring to version ${vA}`);
+      expect(await waitFor(async () => (await client.readDocument(id, "main.tex")) === "AAA\n", 15000)).toBe(true);
+      expect((await client.listLabels(id)).map((l) => l.comment)).toContain(`Before restoring to version ${vA}`);
+      expect((await client.history(id, { limit: 1 })).updates[0].origin).toBe("project-restore");
+    } finally {
+      await cleanup().catch((e) => console.warn("history project cleanup failed:", String(e)));
+    }
+  });
+
   // -- project search --
   it("searches the whole project, including an edit made a moment ago", async () => {
     const A = "claudeleaf_vitest_s1.tex";

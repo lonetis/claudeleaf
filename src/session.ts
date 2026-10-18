@@ -33,6 +33,7 @@ import {
   TrackedChangeConflictError,
 } from "./errors.js";
 import { parseLatexLog } from "./logParser.js";
+import { toFileChange, toChunks, toHistoryUpdate, toLabel, sideText, touches } from "./history.js";
 import { outline, type OutlineEntry } from "./outline.js";
 import { MAX_UPLOAD_BYTES, mimeFor } from "./files.js";
 import * as ot from "./ot.js";
@@ -46,8 +47,11 @@ import type {
   Entity,
   OutputFile,
   ProjectInfo,
+  FileChange,
   FileMatches,
   FolderInfo,
+  HistoryLabel,
+  HistoryPage,
   ProjectSearchOptions,
   ProjectSearchResult,
   SearchMatch,
@@ -770,6 +774,121 @@ export class ProjectSession {
   /** The whole project as a zip archive (as the editor's "Download source" produces). */
   async downloadProjectZip(): Promise<Buffer> {
     return this.rest.fetchBuffer(`/project/${this.projectId}/download/zip`);
+  }
+
+  // -- history ------------------------------------------------------------
+  /**
+   * The project's history, newest first, `limit` entries at a time (default 20, max 100). Overleaf
+   * returns the whole list, so paging is done here: pass the previous `nextBefore` as `before`.
+   * With `path`, only entries that touched that file.
+   */
+  async history(opts: { limit?: number; before?: number; path?: string } = {}): Promise<HistoryPage> {
+    const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 20), 1), 100);
+    const path = opts.path?.trim().replace(/^\/+/, "");
+    const all = (await this.rest.historyUpdates(limit, opts.before)).map(toHistoryUpdate);
+    const entries = path ? all.filter((u) => touches(u, path)) : all;
+    const updates = entries.slice(0, limit);
+    const more = entries.length > limit && updates[updates.length - 1].fromVersion > 0;
+    return { updates, nextBefore: more ? updates[updates.length - 1].fromVersion : undefined };
+  }
+
+  /** The version number of the newest history entry. */
+  async latestVersion(): Promise<number> {
+    const [latest] = await this.rest.historyUpdates(1);
+    if (!latest) throw new EditError("the project has no history yet");
+    return latest.toV;
+  }
+
+  /** A document's text as it was at history `version` (text files only). */
+  async fileAtVersion(path: string, version: number): Promise<string> {
+    const raw = await this.rest.historyDiff(path, version, version);
+    if (raw.some((c) => c.binary)) throw new EditError(`${path} is a binary file; use restoreFile to bring it back`);
+    if (raw.length === 0) {
+      // an empty file and a missing one both give an empty diff: tell them apart by the file tree
+      const tree = await this.rest.historyFileTreeDiff(version, version);
+      if (!tree.some((f) => f.pathname === path)) throw new DocumentNotFoundError(`${path} did not exist at version ${version}`);
+    }
+    return sideText(raw, "to");
+  }
+
+  /** What changed in one file between two versions (long unchanged stretches are shortened). */
+  async diffFile(path: string, fromVersion: number, toVersion: number, context = 80) {
+    const raw = await this.rest.historyDiff(path, fromVersion, toVersion);
+    if (raw.some((c) => c.binary)) throw new EditError(`${path} is a binary file; it has no text diff`);
+    const chunks = toChunks(raw, context);
+    return {
+      path,
+      fromVersion,
+      toVersion,
+      identical: raw.every((c) => c.i === undefined && c.d === undefined),
+      addedChars: raw.reduce((n, c) => n + (c.i?.length ?? 0), 0),
+      removedChars: raw.reduce((n, c) => n + (c.d?.length ?? 0), 0),
+      chunks,
+    };
+  }
+
+  /** The files that differ between two versions (`includeUnchanged` also lists the rest). */
+  async changedFiles(fromVersion: number, toVersion: number, includeUnchanged = false): Promise<FileChange[]> {
+    const all = (await this.rest.historyFileTreeDiff(fromVersion, toVersion)).map(toFileChange);
+    return includeUnchanged ? all : all.filter((f) => f.operation);
+  }
+
+  async listLabels(): Promise<HistoryLabel[]> {
+    return (await this.rest.listLabels()).map(toLabel).sort((a, b) => b.version - a.version);
+  }
+
+  /** Label a history version (default: the latest) so it is easy to find or restore later. */
+  async createLabel(comment: string, version?: number): Promise<HistoryLabel> {
+    if (!comment.trim()) throw new EditError("a label needs a comment");
+    const v = version ?? (await this.latestVersion());
+    return toLabel(await this.rest.createLabel(comment.trim(), v));
+  }
+
+  /** Delete a label, by id or by its exact comment when that is unambiguous. */
+  async deleteLabel(ref: string): Promise<HistoryLabel> {
+    const labels = await this.listLabels();
+    const byId = labels.find((l) => l.id === ref);
+    const byComment = labels.filter((l) => l.comment === ref);
+    const label = byId ?? (byComment.length === 1 ? byComment[0] : undefined);
+    if (!label) {
+      throw new EditError(
+        byComment.length > 1
+          ? `${byComment.length} labels are called ${JSON.stringify(ref)}; use the label id`
+          : `no label matching ${JSON.stringify(ref)} (known: ${labels.map((l) => l.comment).join(", ") || "none"})`,
+      );
+    }
+    await this.rest.deleteLabel(label.id);
+    return label;
+  }
+
+  /**
+   * Bring a file back as it was at `version`. A deleted file returns under its old name; a file
+   * that still exists is restored as a new copy ("name (Restored on ...)") and left untouched.
+   */
+  async restoreFile(path: string, version: number): Promise<{ id?: string; type?: string; path?: string }> {
+    const res = await this.rest.restoreFile(path.trim().replace(/^\/+/, ""), version);
+    for (let i = 0; res.id && i < 15; i++) {
+      const e = this.entities.find((x) => x.id === res.id);
+      if (e) return { id: res.id, type: res.type, path: e.path };
+      await sleep(200); // the tree event has not arrived yet
+    }
+    return { id: res.id, type: res.type };
+  }
+
+  /** Replace a document's current text with its text at `version` (an in-place revert). */
+  async revertFile(path: string, version: number, expectedVersion?: number): Promise<Document> {
+    const text = await this.fileAtVersion(path, version);
+    return this.setText(path, text, expectedVersion);
+  }
+
+  /**
+   * Put the whole project back as it was at `version`. Reversible: it is recorded as a new history
+   * entry, and a label ("Before restoring to version N") marks the state it replaced.
+   */
+  async restoreProject(version: number): Promise<{ restored: { id: string; type: string; path: string }[]; safetyLabel: HistoryLabel }> {
+    const safetyLabel = await this.createLabel(`Before restoring to version ${version}`);
+    const restored = await this.rest.revertProject(version);
+    return { restored, safetyLabel };
   }
 
   /**

@@ -268,6 +268,23 @@ reported as "session expired" because anything but a 200 counted as invalid. A s
 for 60 s (`ensureValid(true)` forces one). `listProjects` goes through the account client, which caches the
 CSRF token instead of scraping the dashboard on every call, and retries 429/5xx like every other request.
 
+## History and labels
+
+All endpoints are `GET|POST|DELETE /project/<id>/...` and were verified live. `GET .../updates?min_count=&before=`
+returns *every* entry (min_count is effectively ignored), newest first, each `{fromV, toV, meta{users,start_ts,
+end_ts,origin}, pathnames, project_ops[{add|remove|rename}], labels}`; `before=V` keeps entries with `toV <= V`, so
+`history()` limits/pages client-side (`nextBefore` = the page's last `fromV`, none once it would reach 0) and filters
+by `path`. Version numbers are *history* versions (not ShareJS doc versions). `GET .../diff?pathname&from&to` gives
+`{diff:[{u|i|d, meta}]}`; **`from == to` returns the whole file**, which is how `fileAtVersion` reads old text
+(`/version/<v>/<path>` is a 404). `GET .../filetree/diff?from&to` lists changed files. Labels: `GET|POST
+.../labels {comment, version}`, `DELETE .../labels/<id>`. `POST .../restore_file {version, pathname}` never
+overwrites: a deleted file returns under its name, an existing one comes back as "name (Restored on ...)". So
+`revertFile` (in place) reads the old text and calls `setText` (with the usual `expectedVersion` lock).
+`POST .../revert-project {version}` restores the whole project as a *new* history entry (`origin.kind =
+project-restore`), hence undoable; `restoreProject` first labels the head ("Before restoring to version N") and
+aborts if that label cannot be made; the MCP tool also demands `confirm=true`. Diff chunks shorten long unchanged
+stretches (`context`, `history.toChunks`). Mapping lives in `src/history.ts` (pure).
+
 ## Projects and tags (account level)
 
 `OverleafClient` owns an `AccountRestClient` (`rest.ts`) next to the per-project `RestClient`; both extend an
@@ -399,7 +416,8 @@ the first argument and are `async`: `projectInfo`, `listDocuments`, `readDocumen
 `documentVersion`, `search`, `insertAt`, `insert`, `append`, `deleteRange`, `replaceRange`,
 `replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `uploadFile`, `downloadFile`, `downloadProjectZip`, `searchProject`, `listTags`, `listProjectsWithTags`,
 `createTag`, `renameTag`, `deleteTag`, `tagProject`, `createProject`, `copyProject`, `renameProject`, `setArchived`,
-`setTrashed`, `deleteProject`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
+`setTrashed`, `deleteProject`, `history`, `fileAtVersion`, `diffFile`, `changedFiles`, `listLabels`, `createLabel`,
+`deleteLabel`, `restoreFile`, `revertFile`, `restoreProject`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
 `createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
 exposes the same methods without the leading `project` argument. Every edit method takes an
 optional trailing `EditOptions` (`{trackChanges?}`) — set `trackChanges` to submit the edit as

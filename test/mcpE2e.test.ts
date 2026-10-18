@@ -135,6 +135,14 @@ describe.skipIf(!testProject)("mcp e2e", () => {
       const wrongName = await mcp.callTool({ name: "overleaf_delete_project", arguments: { project, confirmName: "definitely not its name" } });
       expect(wrongName.isError).toBe(true); // the safeguard holds over MCP too
 
+      // history: listing works, and a whole-project restore is refused without confirm=true
+      const hist = JSON.parse(toolText(await mcp.callTool({ name: "overleaf_history_list", arguments: { project, limit: 2 } }) as { content: unknown }));
+      expect(hist.updates.length).toBeGreaterThan(0);
+      expect(hist.updates[0]).toHaveProperty("toVersion");
+      const noConfirm = await mcp.callTool({ name: "overleaf_history_restore_project", arguments: { project, version: 0, confirm: false } });
+      expect(noConfirm.isError).toBe(true);
+      expect((await mcp.callTool({ name: "overleaf_label_list", arguments: { project } })).isError).toBeFalsy();
+
       // project-wide search
       const found = JSON.parse(toolText(await mcp.callTool({
         name: "overleaf_search_project",

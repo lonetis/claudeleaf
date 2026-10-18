@@ -795,6 +795,151 @@ export function createServer(): McpServer {
     },
   );
 
+  // ---- history & labels ----
+  server.registerTool(
+    "overleaf_history_list",
+    {
+      description:
+        "The project's history, newest first: each entry spans fromVersion..toVersion and says who changed what " +
+        "(edited / added / removed / renamed files), when, and any labels. `limit` (default 20, max 100) per page; pass " +
+        "the returned nextBefore as `before` for older entries. `path` keeps only entries that touched that file. Use the " +
+        "version numbers with overleaf_history_read / _diff / _restore_* and overleaf_label_create.",
+      inputSchema: {
+        project: z.string(),
+        limit: z.number().int().min(1).max(100).optional(),
+        before: z.number().int().min(0).optional(),
+        path: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project, limit, before, path: p }) => result(await getClient().history(project, { limit, before, path: p })),
+  );
+
+  server.registerTool(
+    "overleaf_history_changes",
+    {
+      description:
+        "Which files differ between two history versions (operation: edited, added, removed or renamed). " +
+        "includeUnchanged=true lists every file.",
+      inputSchema: {
+        project: z.string(),
+        fromVersion: z.number().int().min(0),
+        toVersion: z.number().int().min(0),
+        includeUnchanged: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project, fromVersion, toVersion, includeUnchanged }) =>
+      result(await getClient().changedFiles(project, fromVersion, toVersion, includeUnchanged ?? false)),
+  );
+
+  server.registerTool(
+    "overleaf_history_read",
+    {
+      description: "A text document as it was at a history version (read-only; nothing is changed).",
+      inputSchema: { project: z.string(), path: z.string(), version: z.number().int().min(0) },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project, path: p, version }) =>
+      result({ path: p, version, text: await getClient().fileAtVersion(project, p, version) }),
+  );
+
+  server.registerTool(
+    "overleaf_history_diff",
+    {
+      description:
+        "What changed in one text file between two history versions, as chunks (unchanged / added / removed, with " +
+        "authors). Long unchanged stretches are shortened to `context` characters (default 80; -1 keeps everything).",
+      inputSchema: {
+        project: z.string(),
+        path: z.string(),
+        fromVersion: z.number().int().min(0),
+        toVersion: z.number().int().min(0),
+        context: z.number().int().min(-1).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project, path: p, fromVersion, toVersion, context }) =>
+      result(await getClient().diffFile(project, p, fromVersion, toVersion, context)),
+  );
+
+  server.registerTool(
+    "overleaf_label_list",
+    {
+      description: "List the project's history labels (named versions), newest first.",
+      inputSchema: { project: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project }) => result(await getClient().listLabels(project)),
+  );
+
+  server.registerTool(
+    "overleaf_label_create",
+    {
+      description:
+        "Label a history version so it can be found and restored later. `version` defaults to the latest; labelling " +
+        "before a risky change is a cheap safety net.",
+      inputSchema: { project: z.string(), comment: z.string(), version: z.number().int().min(0).optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, comment, version }) => result({ ok: true, ...(await getClient().createLabel(project, comment, version)) }),
+  );
+
+  server.registerTool(
+    "overleaf_label_delete",
+    {
+      description: "Delete a history label, by its id or by its exact comment (when unique). The history itself is untouched.",
+      inputSchema: { project: z.string(), label: z.string() },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async ({ project, label }) => result({ ok: true, deleted: await getClient().deleteLabel(project, label) }),
+  );
+
+  server.registerTool(
+    "overleaf_history_restore_file",
+    {
+      description:
+        "Bring a file back as it was at a history version. A deleted file returns under its old name; a file that " +
+        "still exists is restored as a NEW copy named 'name (Restored on ...)' and the current file is left untouched. " +
+        "To roll a current text document back in place use overleaf_history_revert_file.",
+      inputSchema: { project: z.string(), path: z.string(), version: z.number().int().min(0) },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ project, path: p, version }) => result({ ok: true, ...(await getClient().restoreFile(project, p, version)) }),
+  );
+
+  server.registerTool(
+    "overleaf_history_revert_file",
+    {
+      description:
+        "Replace a text document's CURRENT content with its content at a history version (in place; the overwritten " +
+        "text stays recoverable from the history). Pass expectedVersion (from overleaf_read_document) to refuse if a " +
+        "collaborator changed the file meanwhile.",
+      inputSchema: { project: z.string(), path: z.string(), version: z.number().int().min(0), expectedVersion },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async ({ project, path: p, version, expectedVersion: ev }) => {
+      const doc = await getClient().revertFile(project, p, version, ev);
+      return result({ ok: true, path: doc.path, revertedTo: version, version: doc.version, length: doc.length });
+    },
+  );
+
+  server.registerTool(
+    "overleaf_history_restore_project",
+    {
+      description:
+        "Put the WHOLE project back as it was at a history version, replacing files that changed since. It is " +
+        "recorded as a new history entry, and a label 'Before restoring to version N' marks the state it replaced, " +
+        "so it can be undone. Requires confirm=true; check overleaf_history_changes first.",
+      inputSchema: { project: z.string(), version: z.number().int().min(0), confirm: z.boolean() },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async ({ project, version, confirm }) => {
+      if (confirm !== true) throw new Error("restoring a whole project needs confirm=true");
+      return result({ ok: true, ...(await getClient().restoreProject(project, version)) });
+    },
+  );
+
   server.registerTool(
     "overleaf_compile",
     {

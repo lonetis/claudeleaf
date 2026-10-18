@@ -450,6 +450,47 @@ export class OverleafClient {
     return (await this.project(project)).downloadProjectZip();
   }
 
+  // -- history ------------------------------------------------------------
+  async history(project: string, opts?: { limit?: number; before?: number; path?: string }) {
+    return (await this.project(project)).history(opts);
+  }
+
+  async fileAtVersion(project: string, path: string, version: number) {
+    return (await this.project(project)).fileAtVersion(path, version);
+  }
+
+  async diffFile(project: string, path: string, fromVersion: number, toVersion: number, context?: number) {
+    return (await this.project(project)).diffFile(path, fromVersion, toVersion, context);
+  }
+
+  async changedFiles(project: string, fromVersion: number, toVersion: number, includeUnchanged = false) {
+    return (await this.project(project)).changedFiles(fromVersion, toVersion, includeUnchanged);
+  }
+
+  async listLabels(project: string) {
+    return (await this.project(project)).listLabels();
+  }
+
+  async createLabel(project: string, comment: string, version?: number) {
+    return (await this.project(project)).createLabel(comment, version);
+  }
+
+  async deleteLabel(project: string, ref: string) {
+    return (await this.project(project)).deleteLabel(ref);
+  }
+
+  async restoreFile(project: string, path: string, version: number) {
+    return (await this.project(project)).restoreFile(path, version);
+  }
+
+  async revertFile(project: string, path: string, version: number, expectedVersion?: number) {
+    return (await this.project(project)).revertFile(path, version, expectedVersion);
+  }
+
+  async restoreProject(project: string, version: number) {
+    return (await this.project(project)).restoreProject(version);
+  }
+
   async moveEntity(project: string, path: string, destFolder?: string) {
     return (await this.project(project)).moveEntity(path, destFolder);
   }

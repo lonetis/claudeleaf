@@ -262,6 +262,60 @@ export class RestClient extends HttpClient {
     throw new ClaudeleafError(`uploading ${name} failed (${last?.status ?? "?"}): ${body}`);
   }
 
+  // -- history ----------------------------------------------------------
+  /** Raw history entries, newest first. `before` returns entries whose `toV` is at most that version. */
+  async historyUpdates(minCount: number, before?: number): Promise<RawHistoryUpdate[]> {
+    const q = `min_count=${minCount}` + (before !== undefined ? `&before=${before}` : "");
+    return ((await this.request("GET", `/project/${this.projectId}/updates?${q}`)) as { updates?: RawHistoryUpdate[] })
+      .updates ?? [];
+  }
+
+  /** Chunks turning `from` into `to` for one file; `from === to` yields the whole file unchanged. */
+  async historyDiff(pathname: string, from: number, to: number): Promise<RawDiffChunk[]> {
+    const q = `pathname=${encodeURIComponent(pathname)}&from=${from}&to=${to}`;
+    const r = (await this.request("GET", `/project/${this.projectId}/diff?${q}`)) as { diff?: RawDiffChunk[] };
+    return r.diff ?? [];
+  }
+
+  async historyFileTreeDiff(from: number, to: number): Promise<RawFileChange[]> {
+    const r = (await this.request("GET", `/project/${this.projectId}/filetree/diff?from=${from}&to=${to}`)) as {
+      diff?: RawFileChange[];
+    };
+    return r.diff ?? [];
+  }
+
+  async listLabels(): Promise<RawLabel[]> {
+    return (await this.request("GET", `/project/${this.projectId}/labels`)) as RawLabel[];
+  }
+
+  async createLabel(comment: string, version: number): Promise<RawLabel> {
+    return (await this.request("POST", `/project/${this.projectId}/labels`, { comment, version })) as RawLabel;
+  }
+
+  async deleteLabel(labelId: string): Promise<void> {
+    await this.request("DELETE", `/project/${this.projectId}/labels/${labelId}`);
+  }
+
+  /**
+   * Restore a file as it was at `version`. A file that no longer exists comes back under its name;
+   * one that exists is restored as a NEW copy ("name (Restored on ...)"), never overwritten.
+   */
+  async restoreFile(pathname: string, version: number): Promise<{ type?: string; id?: string }> {
+    return (await this.request("POST", `/project/${this.projectId}/restore_file`, { version, pathname })) as {
+      type?: string;
+      id?: string;
+    };
+  }
+
+  /** Put the whole project back as it was at `version` (recorded as a new history entry). */
+  async revertProject(version: number): Promise<{ id: string; type: string; path: string }[]> {
+    return (await this.request("POST", `/project/${this.projectId}/revert-project`, { version })) as {
+      id: string;
+      type: string;
+      path: string;
+    }[];
+  }
+
   /** Change project compile settings; the server rejects unknown values with a 500. */
   async updateSettings(settings: { compiler?: string; rootDocId?: string; imageName?: string }): Promise<void> {
     await this.request("POST", `/project/${this.projectId}/settings`, settings);
@@ -440,6 +494,47 @@ export class AccountRestClient extends HttpClient {
   async untagProject(tagId: string, projectId: string): Promise<void> {
     await this.request("DELETE", `/tag/${tagId}/project/${projectId}`);
   }
+}
+
+export interface RawHistoryUpdate {
+  fromV: number;
+  toV: number;
+  meta?: {
+    users?: { first_name?: string; last_name?: string; email?: string; id?: string }[];
+    start_ts?: number;
+    end_ts?: number;
+    origin?: { kind?: string };
+  };
+  labels?: RawLabel[];
+  pathnames?: string[];
+  project_ops?: {
+    add?: { pathname: string };
+    remove?: { pathname: string };
+    rename?: { pathname: string; newPathname: string };
+  }[];
+}
+
+export interface RawDiffChunk {
+  u?: string;
+  i?: string;
+  d?: string;
+  meta?: { users?: { first_name?: string; last_name?: string; email?: string }[] };
+  binary?: boolean;
+}
+
+export interface RawFileChange {
+  pathname: string;
+  operation?: string;
+  newPathname?: string;
+}
+
+export interface RawLabel {
+  id: string;
+  comment: string;
+  version: number;
+  user_id?: string;
+  user_display_name?: string;
+  created_at?: string;
 }
 
 export interface RawTag {

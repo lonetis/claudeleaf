@@ -1216,3 +1216,132 @@ describe("projects and tags (account level)", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("history and labels", () => {
+  const U = { first_name: "Ada", last_name: "L" };
+  const upd = (fromV: number, toV: number, extra: Record<string, unknown> = {}) => ({ fromV, toV, meta: { users: [U], start_ts: 0, end_ts: 0 }, ...extra });
+  const ENTRIES = [
+    upd(10, 12, { pathnames: ["main.tex"] }),
+    upd(8, 10, { pathnames: ["a.tex"] }),
+    upd(5, 8, { pathnames: ["main.tex"] }),
+    upd(0, 5, { project_ops: [{ add: { pathname: "main.tex" } }] }),
+  ];
+
+  function setup(fileTree: { pathname: string }[] = [{ pathname: "main.tex" }]) {
+    const { session } = makeSession("current text");
+    const s = session as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const calls: unknown[][] = [];
+    let labels: Record<string, unknown>[] = [{ id: "l1", comment: "draft", version: 5 }, { id: "l2", comment: "final", version: 12 }, { id: "l3", comment: "draft", version: 8 }];
+    let diff: Record<string, unknown>[] = [{ u: "old text" }];
+    s.rest = {
+      historyUpdates: async (...a: unknown[]) => (calls.push(["updates", ...a]), ENTRIES),
+      historyDiff: async (...a: unknown[]) => (calls.push(["diff", ...a]), diff),
+      historyFileTreeDiff: async () => fileTree,
+      listLabels: async () => labels,
+      createLabel: async (...a: unknown[]) => (calls.push(["createLabel", ...a]), { id: "new", comment: a[0], version: a[1] }),
+      deleteLabel: async (...a: unknown[]) => void calls.push(["deleteLabel", ...a]),
+      restoreFile: async (...a: unknown[]) => (calls.push(["restoreFile", ...a]), { type: "doc", id: "restored1" }),
+      revertProject: async (...a: unknown[]) => (calls.push(["revertProject", ...a]), [{ id: "r", type: "doc", path: "main.tex" }]),
+    };
+    return { session, calls, setDiff: (d: Record<string, unknown>[]) => (diff = d), setLabels: (l: Record<string, unknown>[]) => (labels = l) };
+  }
+
+  it("pages the history client-side and chains pages with nextBefore", async () => {
+    const { session } = setup();
+    const p1 = await session.history({ limit: 2 });
+    expect(p1.updates.map((u) => u.toVersion)).toEqual([12, 10]);
+    expect(p1.nextBefore).toBe(8); // the page ends with the 8->10 entry; the next one starts at toV 8
+    const last = await session.history({ limit: 10 });
+    expect(last.updates).toHaveLength(4);
+    expect(last.nextBefore).toBeUndefined();
+  });
+
+  it("does not offer a next page that would start at version 0", async () => {
+    const { session } = setup();
+    expect((await session.history({ limit: 4 })).nextBefore).toBeUndefined();
+    expect((await session.history({ limit: 3 })).nextBefore).toBe(5);
+  });
+
+  it("filters the history by file, counting additions as touching it", async () => {
+    const { session } = setup();
+    const r = await session.history({ path: "main.tex" });
+    expect(r.updates.map((u) => u.toVersion)).toEqual([12, 8, 5]);
+    expect((await session.history({ path: "/a.tex" })).updates.map((u) => u.toVersion)).toEqual([10]);
+  });
+
+  it("forwards the paging parameters to Overleaf", async () => {
+    const { session, calls } = setup();
+    await session.history({ limit: 7, before: 10 });
+    expect(calls[0]).toEqual(["updates", 7, 10]);
+  });
+
+  it("reads a file at a version, and tells an empty file from a missing one", async () => {
+    const { session, setDiff } = setup([{ pathname: "main.tex" }]);
+    expect(await session.fileAtVersion("main.tex", 5)).toBe("old text");
+    setDiff([]);
+    expect(await session.fileAtVersion("main.tex", 5)).toBe(""); // exists, just empty
+    await expect(session.fileAtVersion("gone.tex", 5)).rejects.toBeInstanceOf(DocumentNotFoundError);
+    setDiff([{ binary: true }]);
+    await expect(session.fileAtVersion("main.tex", 5)).rejects.toThrow(/binary/);
+  });
+
+  it("summarises a diff", async () => {
+    const { session, setDiff } = setup();
+    setDiff([{ u: "keep " }, { i: "new" }, { d: "old" }, { u: " end" }]);
+    const d = await session.diffFile("main.tex", 5, 8);
+    expect([d.identical, d.addedChars, d.removedChars, d.chunks.map((c) => c.type)]).toEqual([
+      false, 3, 3, ["unchanged", "added", "removed", "unchanged"],
+    ]);
+    setDiff([{ u: "same" }]);
+    expect((await session.diffFile("main.tex", 5, 5)).identical).toBe(true);
+  });
+
+  it("labels the latest version by default and rejects an empty comment", async () => {
+    const { session, calls } = setup();
+    expect((await session.createLabel("  release  ")).version).toBe(12);
+    expect(calls.find((c) => c[0] === "createLabel")).toEqual(["createLabel", "release", 12]);
+    await session.createLabel("older", 5);
+    expect(calls.filter((c) => c[0] === "createLabel")[1]).toEqual(["createLabel", "older", 5]);
+    await expect(session.createLabel("   ")).rejects.toBeInstanceOf(EditError);
+  });
+
+  it("lists labels newest first and deletes by id or by a unique comment", async () => {
+    const { session, calls } = setup();
+    expect((await session.listLabels()).map((l) => l.id)).toEqual(["l2", "l3", "l1"]);
+    await session.deleteLabel("l1");
+    await session.deleteLabel("final");
+    expect(calls.filter((c) => c[0] === "deleteLabel")).toEqual([["deleteLabel", "l1"], ["deleteLabel", "l2"]]);
+    await expect(session.deleteLabel("draft")).rejects.toThrow(/2 labels are called/);
+    await expect(session.deleteLabel("nope")).rejects.toThrow(/known: final, draft, draft/);
+  });
+
+  it("restores a file and reports the path once the tree event has arrived", async () => {
+    const { session } = setup();
+    const pending = session.restoreFile("/main.tex", 5);
+    setTimeout(() => (session as any).onEvent("reciveNewDoc", ["root", { _id: "restored1", name: "main (Restored on 18th Oct).tex" }]), 50); // eslint-disable-line @typescript-eslint/no-explicit-any
+    expect(await pending).toEqual({ id: "restored1", type: "doc", path: "main (Restored on 18th Oct).tex" });
+  });
+
+  it("reverts a document in place to its old text, honouring expectedVersion", async () => {
+    const { session } = setup();
+    const doc = await session.revertFile("main.tex", 5);
+    expect(doc.text).toBe("old text");
+    await expect(session.revertFile("main.tex", 5, 999)).rejects.toBeInstanceOf(EditConflictError);
+  });
+
+  it("restores a project only after labelling what it replaces", async () => {
+    const { session, calls } = setup();
+    const r = await session.restoreProject(5);
+    expect(calls.map((c) => c[0]).filter((n) => n === "createLabel" || n === "revertProject")).toEqual(["createLabel", "revertProject"]);
+    expect(r.safetyLabel.comment).toBe("Before restoring to version 5");
+    expect(r.safetyLabel.version).toBe(12);
+    expect(r.restored).toHaveLength(1);
+  });
+
+  it("does not revert the project if the safety label cannot be created", async () => {
+    const { session, calls } = setup();
+    (session as any).rest.createLabel = async () => { throw new Error("label failed"); }; // eslint-disable-line @typescript-eslint/no-explicit-any
+    await expect(session.restoreProject(5)).rejects.toThrow(/label failed/);
+    expect(calls.some((c) => c[0] === "revertProject")).toBe(false);
+  });
+});

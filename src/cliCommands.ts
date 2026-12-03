@@ -612,7 +612,7 @@ export const COMMANDS: Record<string, Command> = {
       const end = int(arg(c, 2, "end"), "end");
       const text = arg(c, 3, "text");
       const created = await c.client.addComment(c.project, p, start, end, text);
-      c.io.log(`Commented on ${created.path} (${created.line}:${created.column}, thread ${created.threadId})`);
+      c.io.log(`Commented on ${p} (${created.line}:${created.column}, thread ${created.threadId})`);
     },
   },
   comments: {

@@ -144,17 +144,17 @@ describe("editing", () => {
     await h.run("replace p a.tex old new --count 2 --expected-version 6");
     await h.run("set p a.tex --expected-version 7");
     expect(h.calls).toEqual([
-      ["append", "p", "a.tex", "text", 4],
-      ["insert", "p", "a.tex", 1, 0, "hi", 5],
-      ["replaceText", "p", "a.tex", "old", "new", 2, 6],
-      ["setText", "p", "a.tex", "from stdin", 7],
+      ["append", "p", "a.tex", "text", { expectedVersion: 4, trackChanges: false, overwriteTrackedChanges: false }],
+      ["insert", "p", "a.tex", 1, 0, "hi", { expectedVersion: 5, trackChanges: false, overwriteTrackedChanges: false }],
+      ["replaceText", "p", "a.tex", "old", "new", 2, { expectedVersion: 6, trackChanges: false, overwriteTrackedChanges: false }],
+      ["setText", "p", "a.tex", "from stdin", { expectedVersion: 7, trackChanges: false, overwriteTrackedChanges: false }],
     ]);
   });
 
   it("writes without a version check when the flag is absent, and reads stdin for -", async () => {
     const h = harness({}, "piped");
     await h.run("append p a.tex -");
-    expect(h.calls[0]).toEqual(["append", "p", "a.tex", "piped", undefined]);
+    expect(h.calls[0]).toEqual(["append", "p", "a.tex", "piped", { expectedVersion: undefined, trackChanges: false, overwriteTrackedChanges: false }]);
   });
 
   it("rejects a non-numeric --expected-version", async () => {

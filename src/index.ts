@@ -28,9 +28,23 @@ export {
   EditConflictError,
   TrackedChangeConflictError,
 } from "./errors.js";
+export type { OutlineEntry } from "./outline.js";
+export type { MatchOptions } from "./searchText.js";
 export type {
   Cookies,
   Entity,
+  FolderInfo,
+  TagInfo,
+  Compiler,
+  HistoryLabel,
+  HistoryUpdate,
+  HistoryPage,
+  DiffChunk,
+  FileChange,
+  SearchMatch,
+  FileMatches,
+  ProjectSearchOptions,
+  ProjectSearchResult,
   ProjectSummary,
   ProjectInfo,
   ConnectedUser,
@@ -44,4 +58,5 @@ export type {
   CompileResult,
 } from "./types.js";
 
-export const version = "0.5.0";
+export { version } from "./version.js";
+export { COMPILERS } from "./types.js";

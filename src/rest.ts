@@ -380,7 +380,7 @@ export class RestClient extends HttpClient {
   /** GET an output file (e.g. the PDF) as raw bytes. `path` is server-relative, incl. query. */
   async fetchBuffer(path: string): Promise<Buffer> {
     const ch = await this.cookieHdr(false);
-    const res = await fetch(`${this.config.baseUrl}${path}`, {
+    const res = await fetch(sameOriginUrl(this.config.baseUrl, path), {
       headers: {
         Cookie: ch,
         "User-Agent": this.config.userAgent,

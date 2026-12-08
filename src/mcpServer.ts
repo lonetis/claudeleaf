@@ -448,7 +448,7 @@ export function createServer(): McpServer {
         "the destination or a folder would move into itself. Moving does not rewrite \\input / " +
         "\\includegraphics paths in the LaTeX sources - fix those afterwards.",
       inputSchema: { project: z.string(), path: z.string(), folder: z.string().optional() },
-      annotations: { readOnlyHint: false, destructiveHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     async ({ project, path, folder }) => result({ ok: true, ...(await getClient().moveEntity(project, path, folder)) }),
   );
@@ -613,7 +613,7 @@ export function createServer(): McpServer {
         rootDoc: z.string().optional(),
         imageName: z.string().optional(),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     async ({ project, compiler, rootDoc, imageName }) =>
       result(await getClient().setCompileSettings(project, { compiler, rootDoc, imageName })),
@@ -635,7 +635,7 @@ export function createServer(): McpServer {
         folder: z.string().optional(),
         overwrite: z.boolean().optional(),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     async ({ project, localPath, contentBase64, name, folder, overwrite }) => {
       if ((localPath === undefined) === (contentBase64 === undefined)) {
@@ -829,7 +829,7 @@ export function createServer(): McpServer {
         "still exists is restored as a NEW copy named 'name (Restored on ...)' and the current file is left untouched. " +
         "To roll a current text document back in place use overleaf_history_revert_file.",
       inputSchema: { project: z.string(), path: z.string(), version: z.number().int().min(0) },
-      annotations: { readOnlyHint: false, destructiveHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     async ({ project, path: p, version }) => result({ ok: true, ...(await getClient().restoreFile(project, p, version)) }),
   );

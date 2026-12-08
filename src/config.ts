@@ -88,6 +88,13 @@ export class Config {
     return path.join(this.home, "browser-profile");
   }
 
+  /** Where downloaded files are written (and the only place they may be written to). */
+  get downloadDir(): string {
+    const override = process.env.CLAUDELEAF_DOWNLOAD_DIR;
+    if (override) return expandHome(override);
+    return path.join(this.home, "downloads");
+  }
+
   /** Host[:port] - used for the WebSocket URL (the port matters there). */
   get host(): string {
     return this.baseUrl.split("://", 2)[1].split("/", 1)[0];

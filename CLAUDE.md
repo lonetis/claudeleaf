@@ -217,9 +217,9 @@ symbols); non-BMP/astral characters (emoji) are corrupted by Overleaf's own stor
 (echo args). `clientTracking.updatePosition` advertises the cursor;
 `clientTracking.getConnectedUsers` lists collaborators.
 
-**Tree mutations** (create/delete/rename) are HTTP: `POST /project/<id>/doc {name,
+**Tree mutations** (create/delete/rename/move) are HTTP: `POST /project/<id>/doc {name,
 parent_folder_id}`, `DELETE /project/<id>/{doc|file|folder}/<id>`, `POST .../<type>/<id>
-/rename` — all need the session cookie and the `ol-csrfToken` from the project HTML.
+/rename`, `POST .../<type>/<id>/move {folder_id}` (doc, file and folder; verified live) — all need the session cookie and the `ol-csrfToken` from the project HTML.
 
 **Uploading files** (images for `\includegraphics`) is HTTP: `POST /project/<id>/upload?folder_id=<id>`
 with `multipart/form-data` (`relativePath=null`, `name`, `type`, `qqfile`) + cookie + CSRF →
@@ -243,7 +243,113 @@ build) — without it the fetch 404s. `output.log` is the pdfTeX log; `output.pd
 following `l.<n> <src>` pins the source line), warnings are `LaTeX/Package/Class ... Warning:`
 (may wrap; `on input line <n>` gives the line), and bad boxes are `Overfull/Underfull`. Files
 are attributed best-effort from the log's `(filename ... )` nesting. `ProjectSession.compile`
-returns `{status, success, errors, warnings, log, outputFiles, pdfUrl}`.
+returns `{status, success, errors, warnings, badBoxes, log, outputFiles, pdfUrl}`. Overleaf answers
+`too-recently-compiled` (no files, no log) to a compile that follows another too closely; `compile`
+waits and retries rather than reporting that as a clean build.
+
+## Compile settings and build outputs
+
+`POST /project/<id>/settings {compiler?, rootDocId?, imageName?}` changes how a project compiles
+(verified live; an unknown compiler is a 500, so `COMPILERS` is validated client-side). The server
+echoes `compilerUpdated` / `rootDocUpdated` / `imageNameUpdated`, which keep `projectInfo()` right
+(`rootDoc` is the main file's path). `ProjectSession.fetchBuildOutput(name)` compiles and returns
+one build file as bytes. `overleaf_download_output` saves it via `src/files.ts` (confined to the
+download dir, no overwrite without `overwrite`).
+(There is no page-rendering tool: it needed a ~14 MB WASM PDF rasteriser, so it was dropped to keep
+`npx claudeleaf` light. To look at a result, download the PDF and open it.)
+
+## Session validation (what "expired" means)
+
+`auth.checkSession` asks the dashboard and answers `valid`, `invalid` (a redirect to login, 401/403 or a
+login page: Overleaf really rejected the cookies) or `unavailable` (429, 5xx, timeout, network error:
+retried with back-off, honouring `Retry-After`, then reported as *unavailable*). `SessionManager.ensureValid`
+raises `AuthError` only for `invalid` and `ConnectionError` for `unavailable` - a burst of requests used to be
+reported as "session expired" because anything but a 200 counted as invalid. A successful check is trusted
+for 60 s (`ensureValid(true)` forces one). `listProjects` goes through the account client, which caches the
+CSRF token instead of scraping the dashboard on every call, and retries 429/5xx like every other request.
+
+## CLI
+
+`cli.ts` is the entry point (`login`, `doctor`, `mcp`, `help`) and delegates everything else to the command table in
+`cliCommands.ts`: one `{usage, summary, examples?, account?, run(ctx)}` entry per command. Help is generated from the
+table and `CATEGORIES` (every command must be filed under exactly one category - a test enforces it): bare
+`claudeleaf` / `--help` print a short overview of the categories, `help <category>` lists its commands,
+`<command> --help` shows usage + examples, `help all` lists everything, and a mistyped command gets a short error
+with a "did you mean". A name that is both a category and a command (`projects`, `tags`, `compile`, `history`)
+shows the category for `help <name>` and the command for `<name> --help`. Handlers only call the `OverleafClient` SDK and print through an `Io`
+(`log`/`raw`/`stdin`), which is what `test/cli.test.ts` drives with a recording fake client. Rules: `account`
+commands take no leading project; value flags are listed in `VALUE_FLAGS` (any other `--flag` is a boolean);
+structured output has `--json`; writes take `--expected-version`; line/column/offset are 0-based; files are only
+written under the download dir; destructive operations need an explicit opt-in (`rmdir --recursive`,
+`project-delete <project> <exact-name>`, `restore-project ... --yes`). Existing output formats (`cat`, `ls`, `search`,
+`compile` and its exit code 2) are unchanged. When you add an SDK capability, add its command to the table, file it
+under a category, and add its name to the coverage test.
+
+## History and labels
+
+All endpoints are `GET|POST|DELETE /project/<id>/...` and were verified live. `GET .../updates?min_count=&before=`
+returns *every* entry (min_count is effectively ignored), newest first, each `{fromV, toV, meta{users,start_ts,
+end_ts,origin}, pathnames, project_ops[{add|remove|rename}], labels}`; `before=V` keeps entries with `toV <= V`, so
+`history()` limits/pages client-side (`nextBefore` = the page's last `fromV`, none once it would reach 0) and filters
+by `path`. Version numbers are *history* versions (not ShareJS doc versions). `GET .../diff?pathname&from&to` gives
+`{diff:[{u|i|d, meta}]}`; **`from == to` returns the whole file**, which is how `fileAtVersion` reads old text
+(`/version/<v>/<path>` is a 404). `GET .../filetree/diff?from&to` lists changed files. Labels: `GET|POST
+.../labels {comment, version}`, `DELETE .../labels/<id>`. `POST .../restore_file {version, pathname}` never
+overwrites: a deleted file returns under its name, an existing one comes back as "name (Restored on ...)". So
+`revertFile` (in place) reads the old text and calls `setText` (with the usual `expectedVersion` lock).
+`POST .../revert-project {version}` restores the whole project as a *new* history entry (`origin.kind =
+project-restore`), hence undoable; `restoreProject` first labels the head ("Before restoring to version N") and
+aborts if that label cannot be made; the MCP tool also demands `confirm=true`. Diff chunks shorten long unchanged
+stretches (`context`, `history.toChunks`). Mapping lives in `src/history.ts` (pure).
+
+## Projects and tags (account level)
+
+`OverleafClient` owns an `AccountRestClient` (`rest.ts`) next to the per-project `RestClient`; both extend an
+internal `HttpClient` (cookie + CSRF + retry), the account one scraping its CSRF token from the dashboard.
+Endpoints (all verified live): `POST /project/new {projectName, template}`, `POST /project/<id>/clone
+{projectName, tags:[{id}]}` (tags must be `{id}` objects), `.../rename {newProjectName}`, `POST|DELETE
+.../archive`, `POST|DELETE .../trash`, `DELETE /project/<id>` (permanent; works without trashing first),
+`GET /tag`, `POST /tag {name,color}`, `POST /tag/<id>/rename`, `DELETE /tag/<id>`, `POST|DELETE
+/tag/<tagId>/project/<projectId>`. Projects carry no tag info: `GET /tag` returns each tag's `project_ids`,
+which `listProjectsWithTags` joins in. Tags and projects are referenced by name or id (`resolveTag`
+lists the available tags when nothing matches). Every mutation drops the cached project list. Safeguards:
+`deleteProject` needs `confirmName` equal to the exact name and the `owner` access level (a collaborator
+"deleting" would only be leaving), and closes the project's open session; `trash`/`archive` are the
+reversible alternatives. `overleaf_delete_tag` removes only the label.
+
+## Searching
+
+`overleaf_search` searches one document; `overleaf_search_project` searches all of them (optionally
+`glob`-scoped, with `context` lines and a `maxMatches` cap that sets `truncated`). Both use `searchText.ts`
+(pure): literal by default or a JS regex (`regex`, matching within lines via the `m` flag), `caseSensitive`
+default true, non-overlapping, empty regex matches skipped. Project search reads each doc **through the
+realtime channel** (`readDocument`, 6 in flight via `util.mapLimit`) rather than downloading the zip: the
+text is current - an edit made a moment ago is found - and images/PDFs are never fetched. Positions are
+0-based, like the edit and `read_lines` tools. Unreadable docs are listed in `errors`, not fatal.
+
+## Uploading and downloading files
+
+`POST /project/<id>/upload?folder_id=<id>` (multipart: `relativePath="null"`, `name`, `type`, `qqfile`;
+verified live) stores editable text as a *doc* and everything else as a *file*, answering
+`{success, entity_id, entity_type}`. A same-named upload **replaces** the entry server-side, so
+`uploadFile` refuses unless `overwrite` (and refuses a name that is a folder); on replacement it drops the
+old entity / stale doc mirror. Binary files are read with `GET /project/<id>/file/<file_id>`, docs through
+the realtime channel, the whole project with `GET /project/<id>/download/zip`. Uploads may read **any**
+local path (`files.readLocalFile`, 50 MB cap): the user approves the tool call, so no directory allow-list.
+Downloads are still confined to the download dir (see above).
+
+## Folders & the local tree
+
+`ProjectSession` keeps two views of the file tree: `entities` (docs/files with full paths) and the
+`project.rootFolder` folder tree (only the folder structure is maintained). Structural changes reach
+both from the REST call *and* the realtime event, so every mutation is idempotent:
+`applyEntityMove` (doc/file/folder; a folder move re-paths everything inside it via `repath`),
+`applyFolderRemoval` (a deleted folder arrives as ONE `removeEntity` for the whole subtree, so the
+subtree is dropped locally) and registration of new docs (deduplicated by id - `createDocument` and
+`reciveNewDoc` used to add each new doc twice). Folders are resolved strictly by path/id
+(`resolveFolder`; a bare name only if unique), `moveEntity` refuses cycles and name collisions, and
+`deleteFolder` needs `recursive` for a non-empty folder (it reports the document/file/subfolder counts).
+Moving files does not rewrite `\input`/`\includegraphics` paths in the sources.
 
 ## Reliability & concurrency model (in `ProjectSession`)
 
@@ -266,6 +372,14 @@ state; instead:
 - **At-most-once on drops.** A frame never transmitted throws `NotTransmittedError` (safe to
   re-join + rebuild + resend). A frame that was sent but whose confirmation is lost/dropped is
   ambiguous: re-sync and throw `EditConflictError` rather than risk a duplicate.
+- **Optimistic locking (`expectedVersion`).** Every write takes an optional `expectedVersion`
+  (last argument in the SDK, an input field on the MCP tools). `submit` compares it with the
+  document's ShareJS version after the doc is (re)joined and, on mismatch, throws
+  `EditConflictError` *before sending anything* - so an agent can read (`overleaf_read_document` /
+  `overleaf_read_lines` return `version`), edit, and be refused if a collaborator touched the file
+  in between. Each write returns the new `version` to chain the next edit on. `overleaf_replace_text`
+  reads the version right after the edit (not atomic with it, so a racing remote op can only make the
+  next locked edit conflict, never slip through). Omitted = unconditional, as before.
 - **Single-flight reconnect** prevents overlapping reconnect loops; `RealtimeConnection`
   re-runs the handshake (refreshing auth) and invokes `onReconnect` to re-join open docs.
 
@@ -281,16 +395,16 @@ state; instead:
 - **MCP server stays minimal** — every tool is a one-line wrapper; the server stays alive
   until the client disconnects (stdin close), then exits. Each tool carries MCP
   `annotations`. `readOnlyHint` is `true` for the reads (`list_projects`, `project_info`,
-  `list_documents`, `read_document`, `search`, `connected_users`, `list_comments`,
+  `list_documents`, `read_document`, `read_lines`, `outline`, `search`, `search_project`, `connected_users`, `list_comments`,
   `list_tracked_changes`, `compile`)
   and `false` for the writes. `compile` is read-only (it never mutates project content) but
   also `idempotentHint: false`, since each call kicks off a fresh build. The writes set
   `destructiveHint` explicitly (it would otherwise default to `true` whenever `readOnlyHint`
   is `false`): `true` for overwrite/remove tools (`replace_text`, `replace_range`,
-  `delete_range`, `delete_lines`, `set_document`, `delete_document`, `accept_tracked_changes`
+  `delete_range`, `delete_lines`, `set_document`, `delete_document`, `delete_folder`, `accept_tracked_changes`
   — an accepted suggestion can no longer be rejected — and `upload_file`, which replaces a
   same-named file), `false` for the purely additive ones (`insert_text`,
-  `append_text`, `create_document`, `add_comment` — which only annotates, leaving the text
+  `append_text`, `create_document`, `create_folder`, `move`, `set_compile_settings`, `download_file`, `download_project`, `add_comment` — which only annotates, leaving the text
   unchanged — `resolve_comments`/`reopen_comments` (reversible, also `idempotentHint: true`) and `rename_document`, which changes a name, losing no content). The seven write
   tools that change document text also take an optional `trackChanges` to submit as a
   review-mode suggestion.
@@ -306,6 +420,8 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 - `CLAUDELEAF_LOGIN_TIMEOUT`, `CLAUDELEAF_CONNECT_TIMEOUT`, `CLAUDELEAF_REQUEST_TIMEOUT`,
   `CLAUDELEAF_COMPILE_TIMEOUT` (compiling can be slow; default 180), `CLAUDELEAF_HEARTBEAT_INTERVAL`
   — timeouts in seconds.
+- `CLAUDELEAF_DOWNLOAD_DIR` — the only place `overleaf_download_output` may write (default
+  `~/.claudeleaf/downloads`); `saveAs` is relative to it and `..`/absolute paths are refused.
 - `OVERLEAF_TEST_PROJECT` — project id/name the live tests operate on (default: the dev
   project).
 
@@ -315,8 +431,11 @@ No configuration is required. Overrides (mainly for self-hosted / tuning):
 `project(idOrName)` → `ProjectSession`. All document methods take a `project` (id or name) as
 the first argument and are `async`: `projectInfo`, `listDocuments`, `readDocument`, `getLines`,
 `documentVersion`, `search`, `insertAt`, `insert`, `append`, `deleteRange`, `replaceRange`,
-`replaceText`, `setText`, `deleteLines`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
-`uploadFile`, `createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
+`replaceText`, `setText`, `deleteLines`, `readLines`, `outline`, `setCompileSettings`, `fetchBuildOutput`, `uploadFile`, `downloadFile`, `downloadProjectZip`, `searchProject`, `listTags`, `listProjectsWithTags`,
+`createTag`, `renameTag`, `deleteTag`, `tagProject`, `createProject`, `copyProject`, `renameProject`, `setArchived`,
+`setTrashed`, `deleteProject`, `history`, `fileAtVersion`, `diffFile`, `changedFiles`, `listLabels`, `createLabel`,
+`deleteLabel`, `restoreFile`, `revertFile`, `restoreProject`, `listFolders`, `moveEntity`, `deleteFolder`, `setCursor`, `getConnectedUsers`, `listTrackedChanges`, `acceptTrackedChanges`, `resolveComments`, `reopenComments`, `createDocument`,
+`createFolder`, `deleteDocument`, `renameDocument`, `resync`, `compile`. `ProjectSession`
 exposes the same methods without the leading `project` argument. Every edit method takes an
 optional trailing `EditOptions` (`{trackChanges?}`) — set `trackChanges` to submit the edit as
 a review-mode tracked change (see the track-changes note above). Comments add `addComment`
@@ -330,8 +449,11 @@ into the `\n`-joined text — **except** compile-log line numbers (`CompileResul
 `warnings[].line`), which are 1-based (LaTeX/editor convention). The MCP tools (`overleaf_*`,
 each takes `project`) wrap the most common
 operations — a curated subset of the SDK (e.g. `getLines`, `documentVersion`, `insertAt`,
-`setCursor`, `createFolder`, `resync` have no dedicated tool); `overleaf_compile` triggers a
-recompile and returns the status + parsed errors/warnings (and the raw log on request).
+`setCursor`, `resync` have no dedicated tool); `overleaf_compile` triggers a
+recompile and returns the status + parsed errors/warnings/bad boxes (and the raw log on request).
+`overleaf_read_document` returns `{path, version, totalLines, text}` (JSON, not bare text).
+`overleaf_read_lines` reads a 0-based inclusive line range (with version and total line count) and
+`overleaf_outline` lists `\section`-style headings with the line range of each section (`src/outline.ts`).
 
 ## Testing
 

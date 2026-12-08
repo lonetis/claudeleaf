@@ -34,41 +34,8 @@ export function sameOriginUrl(baseUrl: string, path: string): string {
 type EntityType = "doc" | "file" | "folder";
 
 /** List every project the signed-in account can access (via the dashboard JSON API). */
-export async function listProjects(
-  config: Config,
-  sessions: SessionManager,
-): Promise<ProjectSummary[]> {
-  const ch = cookieHeader(await sessions.ensureValid());
-  const timeout = () => AbortSignal.timeout(config.requestTimeout * 1000);
-  const dash = await fetch(`${config.baseUrl}/project`, {
-    headers: { Cookie: ch, "User-Agent": config.userAgent },
-    signal: timeout(),
-  });
-  const m = CSRF_RE.exec(await dash.text());
-  if (!m) throw new ClaudeleafError("could not load the project dashboard (session may be invalid)");
-  const res = await fetch(`${config.baseUrl}/api/project`, {
-    method: "POST",
-    headers: {
-      Cookie: ch,
-      "User-Agent": config.userAgent,
-      "X-CSRF-Token": m[1],
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: "{}",
-    signal: timeout(),
-  });
-  if (res.status !== 200) throw new ClaudeleafError(`listing projects failed (${res.status})`);
-  const data = (await res.json()) as { projects?: RawProject[] };
-  return (data.projects ?? []).map((p) => ({
-    id: p.id,
-    name: p.name,
-    accessLevel: p.accessLevel,
-    lastUpdated: p.lastUpdated,
-    owner: p.owner?.email,
-    archived: Boolean(p.archived),
-    trashed: Boolean(p.trashed),
-  }));
+export async function listProjects(config: Config, sessions: SessionManager): Promise<ProjectSummary[]> {
+  return new AccountRestClient(config, sessions).listProjects();
 }
 
 interface RawProject {
@@ -81,25 +48,29 @@ interface RawProject {
   owner?: { email?: string };
 }
 
-export class RestClient {
-  private csrf: string | null = null;
-  private userId: string | null = null;
+/**
+ * Cookie + CSRF + retry plumbing shared by the project-level and account-level clients. The CSRF
+ * token is scraped from `pageUrl` (a project page, or the dashboard for account operations).
+ */
+class HttpClient {
+  protected csrf: string | null = null;
+  protected userId: string | null = null;
 
   constructor(
-    private readonly config: Config,
-    private readonly sessions: SessionManager,
-    private readonly projectId: string,
+    protected readonly config: Config,
+    protected readonly sessions: SessionManager,
+    protected readonly pageUrl: string,
   ) {}
 
-  private async cookieHdr(forceRefresh: boolean): Promise<string> {
-    const cookies = forceRefresh ? await this.sessions.ensureValid() : this.sessions.cookies();
+  protected async cookieHdr(forceRefresh: boolean): Promise<string> {
+    const cookies = forceRefresh ? await this.sessions.ensureValid(true) : this.sessions.cookies();
     return cookieHeader(cookies);
   }
 
-  private async ensureCsrf(forceRefresh = false): Promise<string> {
+  protected async ensureCsrf(forceRefresh = false): Promise<string> {
     if (this.csrf && !forceRefresh) return this.csrf;
     const ch = await this.cookieHdr(forceRefresh);
-    const res = await fetch(this.config.projectUrl(this.projectId), {
+    const res = await fetch(this.pageUrl, {
       headers: { Cookie: ch, "User-Agent": this.config.userAgent },
       signal: AbortSignal.timeout(this.config.requestTimeout * 1000),
     });
@@ -123,7 +94,7 @@ export class RestClient {
     return this.userId;
   }
 
-  private async request(
+  protected async request(
     method: "GET" | "POST" | "DELETE",
     path: string,
     payload?: object | FormData,
@@ -139,7 +110,7 @@ export class RestClient {
       const headers: Record<string, string> = {
         Cookie: ch,
         "User-Agent": this.config.userAgent,
-        Referer: this.config.projectUrl(this.projectId),
+        Referer: this.pageUrl,
         "X-CSRF-Token": await this.ensureCsrf(refresh),
         Accept: "application/json",
       };
@@ -185,6 +156,17 @@ export class RestClient {
     throw new ClaudeleafError(`${method} ${path} failed (${last?.status ?? "?"}): ${body}`);
   }
 
+}
+
+export class RestClient extends HttpClient {
+  constructor(
+    config: Config,
+    sessions: SessionManager,
+    private readonly projectId: string,
+  ) {
+    super(config, sessions, config.projectUrl(projectId));
+  }
+
   createDoc(name: string, parentFolderId: string): Promise<{ _id?: string }> {
     return this.request("POST", `/project/${this.projectId}/doc`, {
       name,
@@ -225,6 +207,125 @@ export class RestClient {
 
   async deleteEntity(entityId: string, type: EntityType): Promise<void> {
     await this.request("DELETE", `/project/${this.projectId}/${type}/${entityId}`);
+  }
+
+  /**
+   * Upload a file (any type) into `folderId`. Overleaf stores text it can edit as a document and
+   * everything else as a binary file, and an existing entry with the same name is REPLACED, so
+   * callers must check for clashes first. Multipart, hence not routed through `request()`.
+   */
+  async upload(
+    folderId: string,
+    name: string,
+    data: Uint8Array,
+    mimeType = "application/octet-stream",
+  ): Promise<{ success?: boolean; entity_id?: string; entity_type?: string; error?: unknown }> {
+    let last: Response | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const refresh = attempt > 0 && last !== undefined && (last.status === 401 || last.status === 403);
+      const form = new FormData();
+      form.set("relativePath", "null");
+      form.set("name", name);
+      form.set("type", mimeType);
+      form.set("qqfile", new Blob([data], { type: mimeType }), name);
+      let res: Response;
+      try {
+        res = await fetch(
+          `${this.config.baseUrl}/project/${this.projectId}/upload?folder_id=${encodeURIComponent(folderId)}`,
+          {
+            method: "POST",
+            headers: {
+              Cookie: await this.cookieHdr(refresh),
+              "User-Agent": this.config.userAgent,
+              Referer: this.pageUrl,
+              "X-CSRF-Token": await this.ensureCsrf(refresh),
+              Accept: "application/json",
+            },
+            body: form,
+            signal: AbortSignal.timeout(this.config.compileTimeout * 1000), // large files take a while
+          },
+        );
+      } catch (e) {
+        if (attempt === 2) throw new ClaudeleafError(`uploading ${name} failed: ${String(e)}`);
+        await sleep((attempt + 1) * 500);
+        continue;
+      }
+      last = res;
+      if (res.ok) return (await res.json().catch(() => ({}))) as { success?: boolean; entity_id?: string; entity_type?: string };
+      if (res.status === 401 || res.status === 403) {
+        this.csrf = null;
+        continue;
+      }
+      break;
+    }
+    const body = last ? (await last.text()).slice(0, 200) : "";
+    throw new ClaudeleafError(`uploading ${name} failed (${last?.status ?? "?"}): ${body}`);
+  }
+
+  // -- history ----------------------------------------------------------
+  /** Raw history entries, newest first. `before` returns entries whose `toV` is at most that version. */
+  async historyUpdates(minCount: number, before?: number): Promise<RawHistoryUpdate[]> {
+    const q = `min_count=${minCount}` + (before !== undefined ? `&before=${before}` : "");
+    return ((await this.request("GET", `/project/${this.projectId}/updates?${q}`)) as { updates?: RawHistoryUpdate[] })
+      .updates ?? [];
+  }
+
+  /** Chunks turning `from` into `to` for one file; `from === to` yields the whole file unchanged. */
+  async historyDiff(pathname: string, from: number, to: number): Promise<RawDiffChunk[]> {
+    const q = `pathname=${encodeURIComponent(pathname)}&from=${from}&to=${to}`;
+    const r = (await this.request("GET", `/project/${this.projectId}/diff?${q}`)) as { diff?: RawDiffChunk[] };
+    return r.diff ?? [];
+  }
+
+  async historyFileTreeDiff(from: number, to: number): Promise<RawFileChange[]> {
+    const r = (await this.request("GET", `/project/${this.projectId}/filetree/diff?from=${from}&to=${to}`)) as {
+      diff?: RawFileChange[];
+    };
+    return r.diff ?? [];
+  }
+
+  async listLabels(): Promise<RawLabel[]> {
+    return (await this.request("GET", `/project/${this.projectId}/labels`)) as RawLabel[];
+  }
+
+  async createLabel(comment: string, version: number): Promise<RawLabel> {
+    return (await this.request("POST", `/project/${this.projectId}/labels`, { comment, version })) as RawLabel;
+  }
+
+  async deleteLabel(labelId: string): Promise<void> {
+    await this.request("DELETE", `/project/${this.projectId}/labels/${labelId}`);
+  }
+
+  /**
+   * Restore a file as it was at `version`. A file that no longer exists comes back under its name;
+   * one that exists is restored as a NEW copy ("name (Restored on ...)"), never overwritten.
+   */
+  async restoreFile(pathname: string, version: number): Promise<{ type?: string; id?: string }> {
+    return (await this.request("POST", `/project/${this.projectId}/restore_file`, { version, pathname })) as {
+      type?: string;
+      id?: string;
+    };
+  }
+
+  /** Put the whole project back as it was at `version` (recorded as a new history entry). */
+  async revertProject(version: number): Promise<{ id: string; type: string; path: string }[]> {
+    return (await this.request("POST", `/project/${this.projectId}/revert-project`, { version })) as {
+      id: string;
+      type: string;
+      path: string;
+    }[];
+  }
+
+  /** Change project compile settings; the server rejects unknown values with a 500. */
+  async updateSettings(settings: { compiler?: string; rootDocId?: string; imageName?: string }): Promise<void> {
+    await this.request("POST", `/project/${this.projectId}/settings`, settings);
+  }
+
+  /** Move a doc, file or folder into `folderId` (the destination folder's id). */
+  async moveEntity(entityId: string, type: EntityType, folderId: string): Promise<void> {
+    await this.request("POST", `/project/${this.projectId}/${type}/${entityId}/move`, {
+      folder_id: folderId,
+    });
   }
 
   async renameEntity(entityId: string, type: EntityType, name: string): Promise<void> {
@@ -276,6 +377,21 @@ export class RestClient {
     )) as RawCompileResponse;
   }
 
+  /** GET an output file (e.g. the PDF) as raw bytes. `path` is server-relative, incl. query. */
+  async fetchBuffer(path: string): Promise<Buffer> {
+    const ch = await this.cookieHdr(false);
+    const res = await fetch(sameOriginUrl(this.config.baseUrl, path), {
+      headers: {
+        Cookie: ch,
+        "User-Agent": this.config.userAgent,
+        Referer: this.pageUrl,
+      },
+      signal: AbortSignal.timeout(this.config.compileTimeout * 1000),
+    });
+    if (!res.ok) throw new ClaudeleafError(`fetching ${path} failed (${res.status})`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+
   /** GET an output file (e.g. the log) as text. `path` is server-relative, incl. query. */
   async fetchText(path: string): Promise<string> {
     const ch = await this.cookieHdr(false);
@@ -283,13 +399,149 @@ export class RestClient {
       headers: {
         Cookie: ch,
         "User-Agent": this.config.userAgent,
-        Referer: this.config.projectUrl(this.projectId),
+        Referer: this.pageUrl,
       },
       signal: AbortSignal.timeout(this.config.requestTimeout * 1000),
     });
     if (!res.ok) throw new ClaudeleafError(`fetching ${path} failed (${res.status})`);
     return res.text();
   }
+}
+
+/** Account-level operations: creating/copying/archiving/deleting projects and managing tags. */
+export class AccountRestClient extends HttpClient {
+  constructor(config: Config, sessions: SessionManager) {
+    super(config, sessions, `${config.baseUrl}/project`);
+  }
+
+  /**
+   * Every accessible project. Goes through the shared request path, so the CSRF token is cached
+   * (not re-scraped from the dashboard on every call) and 429/5xx answers are retried.
+   */
+  async listProjects(): Promise<ProjectSummary[]> {
+    const data = (await this.request("POST", "/api/project", {})) as { projects?: RawProject[] };
+    return (data.projects ?? []).map((p) => ({
+      id: p.id,
+      name: p.name,
+      accessLevel: p.accessLevel,
+      lastUpdated: p.lastUpdated,
+      owner: p.owner?.email,
+      archived: Boolean(p.archived),
+      trashed: Boolean(p.trashed),
+    }));
+  }
+
+  async createProject(name: string, template: "none" | "example" = "none"): Promise<{ project_id?: string }> {
+    return (await this.request("POST", "/project/new", { projectName: name, template })) as { project_id?: string };
+  }
+
+  /** `tags` are tag ids the copy is filed under. */
+  async cloneProject(projectId: string, name: string, tags: string[] = []): Promise<{ project_id?: string }> {
+    // The clone endpoint wants tag references as {id} objects (verified live); it files the copy under them.
+    return (await this.request("POST", `/project/${projectId}/clone`, {
+      projectName: name,
+      tags: tags.map((id) => ({ id })),
+    })) as {
+      project_id?: string;
+    };
+  }
+
+  async renameProject(projectId: string, name: string): Promise<void> {
+    await this.request("POST", `/project/${projectId}/rename`, { newProjectName: name });
+  }
+
+  async archiveProject(projectId: string): Promise<void> {
+    await this.request("POST", `/project/${projectId}/archive`);
+  }
+
+  async unarchiveProject(projectId: string): Promise<void> {
+    await this.request("DELETE", `/project/${projectId}/archive`);
+  }
+
+  async trashProject(projectId: string): Promise<void> {
+    await this.request("POST", `/project/${projectId}/trash`);
+  }
+
+  async untrashProject(projectId: string): Promise<void> {
+    await this.request("DELETE", `/project/${projectId}/trash`);
+  }
+
+  /** Permanently delete a project (irreversible). */
+  async deleteProject(projectId: string): Promise<void> {
+    await this.request("DELETE", `/project/${projectId}`);
+  }
+
+  async listTags(): Promise<RawTag[]> {
+    return (await this.request("GET", "/tag")) as RawTag[];
+  }
+
+  async createTag(name: string, color?: string): Promise<RawTag> {
+    return (await this.request("POST", "/tag", color ? { name, color } : { name })) as RawTag;
+  }
+
+  async renameTag(tagId: string, name: string): Promise<void> {
+    await this.request("POST", `/tag/${tagId}/rename`, { name });
+  }
+
+  async deleteTag(tagId: string): Promise<void> {
+    await this.request("DELETE", `/tag/${tagId}`);
+  }
+
+  async tagProject(tagId: string, projectId: string): Promise<void> {
+    await this.request("POST", `/tag/${tagId}/project/${projectId}`);
+  }
+
+  async untagProject(tagId: string, projectId: string): Promise<void> {
+    await this.request("DELETE", `/tag/${tagId}/project/${projectId}`);
+  }
+}
+
+export interface RawHistoryUpdate {
+  fromV: number;
+  toV: number;
+  meta?: {
+    users?: { first_name?: string; last_name?: string; email?: string; id?: string }[];
+    start_ts?: number;
+    end_ts?: number;
+    origin?: { kind?: string };
+  };
+  labels?: RawLabel[];
+  pathnames?: string[];
+  project_ops?: {
+    add?: { pathname: string };
+    remove?: { pathname: string };
+    rename?: { pathname: string; newPathname: string };
+  }[];
+}
+
+export interface RawDiffChunk {
+  u?: string;
+  i?: string;
+  d?: string;
+  meta?: { users?: { first_name?: string; last_name?: string; email?: string }[] };
+  binary?: boolean;
+}
+
+export interface RawFileChange {
+  pathname: string;
+  operation?: string;
+  newPathname?: string;
+}
+
+export interface RawLabel {
+  id: string;
+  comment: string;
+  version: number;
+  user_id?: string;
+  user_display_name?: string;
+  created_at?: string;
+}
+
+export interface RawTag {
+  _id: string;
+  name: string;
+  color?: string;
+  project_ids?: string[];
 }
 
 interface RawOutputFile {

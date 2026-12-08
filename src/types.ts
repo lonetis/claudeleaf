@@ -10,9 +10,117 @@ export interface Entity {
   folderId?: string;
 }
 
+/** A folder of a project; the root folder is not listed (its path is ""). */
+export interface FolderInfo {
+  id: string;
+  name: string;
+  /** Full path from the project root, e.g. `figures/plots`. */
+  path: string;
+}
+
+export interface SearchMatch {
+  /** 0-based line and column of the match start (like the edit tools). */
+  line: number;
+  column: number;
+  length: number;
+  /** The matching line (shortened around the match when very long). */
+  text: string;
+  /** Lines before / after, when `context` was requested. */
+  before?: string[];
+  after?: string[];
+}
+
+export interface FileMatches {
+  path: string;
+  matches: SearchMatch[];
+}
+
+export interface ProjectSearchOptions {
+  regex?: boolean;
+  caseSensitive?: boolean;
+  /** Restrict to paths matching a glob (`*.tex`, `chapters/**`). */
+  glob?: string;
+  /** Lines of context around each match (0-5, default 0). */
+  context?: number;
+  /** Stop after this many matches overall (1-1000, default 100). */
+  maxMatches?: number;
+}
+
+export interface ProjectSearchResult {
+  query: string;
+  files: FileMatches[];
+  totalMatches: number;
+  /** Documents that were read and searched. */
+  filesSearched: number;
+  /** True if `maxMatches` cut the results short. */
+  truncated: boolean;
+  /** Documents that could not be read. */
+  errors: { path: string; error: string }[];
+}
+
+/** A project tag (a label users file projects under in the dashboard). */
+export interface TagInfo {
+  id: string;
+  name: string;
+  /** Hex colour such as `#ff0000`, when set. */
+  color?: string;
+  projectCount: number;
+  projectIds: string[];
+}
+
+/** A named point in a project's history. `version` is a history version number. */
+export interface HistoryLabel {
+  id: string;
+  comment: string;
+  version: number;
+  user?: string;
+  createdAt?: string;
+}
+
+/** One entry of a project's history: the changes between two history versions. */
+export interface HistoryUpdate {
+  fromVersion: number;
+  toVersion: number;
+  /** ISO timestamps of the first and last change in the entry. */
+  start: string;
+  end: string;
+  users: string[];
+  /** What produced it, e.g. `upload`, `project-restore`; absent for ordinary editing. */
+  origin?: string;
+  /** Documents edited in this entry. */
+  edited: string[];
+  added: string[];
+  removed: string[];
+  renamed: { from: string; to: string }[];
+  labels: HistoryLabel[];
+}
+
+export interface HistoryPage {
+  updates: HistoryUpdate[];
+  /** Pass as `before` to get the next (older) page; absent on the last page. */
+  nextBefore?: number;
+}
+
+export interface DiffChunk {
+  type: "unchanged" | "added" | "removed";
+  text: string;
+  /** Who made the change (added/removed chunks). */
+  users?: string[];
+}
+
+export interface FileChange {
+  path: string;
+  /** `edited`, `added`, `removed` or `renamed`; absent when the file is unchanged. */
+  operation?: string;
+  /** New path, for a rename. */
+  newPath?: string;
+}
+
 export interface ProjectSummary {
   id: string;
   name: string;
+  /** Names of the tags the project is filed under (only set by listProjectsWithTags). */
+  tags?: string[];
   accessLevel?: string;
   lastUpdated?: string;
   owner?: string;
@@ -20,11 +128,19 @@ export interface ProjectSummary {
   trashed: boolean;
 }
 
+/** LaTeX engines Overleaf accepts for a project's compiler setting. */
+export const COMPILERS = ["pdflatex", "latex", "xelatex", "lualatex"] as const;
+export type Compiler = (typeof COMPILERS)[number];
+
 export interface ProjectInfo {
   id: string;
   name: string;
   rootDocId?: string;
+  /** Path of the main (root) document, when it is a known document of the project. */
+  rootDoc?: string;
   compiler?: string;
+  /** TeX Live image, e.g. `texlive-full:2026.1`. */
+  imageName?: string;
   owner?: string;
   members: (string | undefined)[];
   publicAccessLevel?: string;
@@ -138,6 +254,8 @@ export interface CompileResult {
   errors: LogEntry[];
   /** Parsed LaTeX warnings. */
   warnings: LogEntry[];
+  /** Typesetting problems (Overfull/Underfull boxes), with file and 1-based line when known. */
+  badBoxes: LogEntry[];
   /** The raw `output.log` text (empty if it could not be fetched). */
   log: string;
   /** All output files (the PDF, logs, aux, ...). */
